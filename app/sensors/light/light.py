@@ -51,6 +51,24 @@ class Light:
         initial = hardware.current_duty_fraction(getattr(self.gpio, "pi", None), pin)
         self.led = PWMLED(self.pin, pin_factory=self.pin_factory, initial_value=initial)
         self.set_frequency(frequency)
+        # A service restart closes the previous driver, which drops the pin to
+        # zero for the gap, and the new driver then reads the duty pigpio still
+        # reports -- so the hub-resetting off -> partial transition happens
+        # without set_duty_cycle ever seeing a zero. Prime here as well.
+        if 0 < initial < 1:
+            self._pass_through_full(initial * 100)
+
+    def _pass_through_full(self, target_percentage):
+        """Hold 100% for LIGHT_ON_VIA_FULL_SECONDS before settling at a partial
+        level. Some towers' USB camera hub resets whenever the LED driver starts
+        at a partial duty, but comes up and stays up when the light starts at
+        full and steps down from there. No-op unless configured."""
+        hold = config.LIGHT_ON_VIA_FULL_SECONDS
+        if hold <= 0:
+            return
+        logging.info(f"Light starting at 100% for {hold}s before {target_percentage:g}%")
+        self.led.value = 1
+        time.sleep(hold)
 
     def on(self):
         """
@@ -102,13 +120,8 @@ class Light:
         if 0 <= duty_cycle_percentage <= 100:
             # gpiozero's PWMLED uses a 0-1 scale for duty cycle
             duty = duty_cycle_percentage / 100.0
-            hold = config.LIGHT_ON_VIA_FULL_SECONDS
-            if hold > 0 and 0 < duty < 1 and self.led.value == 0:
-                # Off -> partial duty resets some towers' USB camera hub; the hub
-                # survives if the light starts at full and steps down from there.
-                logging.info(f"Light starting at 100% for {hold}s before {duty_cycle_percentage}%")
-                self.led.value = 1
-                time.sleep(hold)
+            if 0 < duty < 1 and self.led.value == 0:
+                self._pass_through_full(duty_cycle_percentage)
             logging.info(f"Setting light duty_cycle to {duty_cycle_percentage}%")
             self.led.value = duty
         else:

@@ -72,6 +72,29 @@ class TestLight(unittest.TestCase):
             self.light.set_brightness(0)
         mock_sleep.assert_not_called()
 
+    @patch("app.sensors.light.light.time.sleep")
+    @patch("app.sensors.light.light.hardware.current_duty_fraction", return_value=0.65)
+    @patch("app.sensors.light.light.PWMLED")
+    @patch("app.sensors.light.light.PiGPIOFactory")
+    @patch("app.sensors.light.light.pigpio.pi")
+    def test_construction_primes_when_pin_already_partial(self, *mocks):
+        mock_sleep = mocks[-1]
+        mock_led = mocks[2].return_value
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 5):
+            Light(18)
+        mock_sleep.assert_called_once_with(5)
+        self.assertEqual(mock_led.value, 1)
+
+    @patch("app.sensors.light.light.time.sleep")
+    @patch("app.sensors.light.light.hardware.current_duty_fraction", return_value=0)
+    @patch("app.sensors.light.light.PWMLED")
+    @patch("app.sensors.light.light.PiGPIOFactory")
+    @patch("app.sensors.light.light.pigpio.pi")
+    def test_construction_does_not_prime_when_pin_off(self, *mocks):
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 5):
+            Light(18)
+        mocks[-1].assert_not_called()
+
     def test_set_brightness_invalid(self):
         with self.assertRaises(ValueError):
             self.light.set_brightness(110)
