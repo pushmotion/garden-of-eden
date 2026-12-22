@@ -86,6 +86,28 @@ class CaptureJudgesTheImageTestCase(unittest.TestCase):
                 camera.capture("/dev/video9", self.out)
         self.assertFalse(os.path.exists(self.out), "stale frame would pass for a fresh one")
 
+    def test_symlinked_device_is_resolved_for_fswebcam(self):
+        """/dev/v4l/by-path names contain colons, which fswebcam reads as
+        source:device, so the symlink must be followed before the call."""
+        node = os.path.join(self.tmp.name, "video7")
+        open(node, "wb").close()
+        link = os.path.join(self.tmp.name, "platform-usb-0:1.4:1.0-video-index0")
+        os.symlink(node, link)
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["device"] = cmd[cmd.index("-d") + 1]
+            with open(self.out, "wb") as fh:
+                fh.write(b"jpeg")
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        with patch("app.sensors.camera.camera.subprocess.run", side_effect=fake_run):
+            camera.capture(link, self.out)
+        self.assertEqual(seen["device"], os.path.realpath(node))
+
+    def test_missing_device_name_is_kept_for_the_error(self):
+        self.assertEqual(camera.resolve_device("/dev/video9"), "/dev/video9")
+
     def test_success_returns_path(self):
         with self._run(write=b"\xff\xd8jpeg"):
             self.assertEqual(camera.capture("/dev/video0", self.out), self.out)

@@ -36,6 +36,18 @@ class CameraError(RuntimeError):
     """fswebcam ran but produced no image (camera unplugged or dead)."""
 
 
+def resolve_device(device):
+    """Return the /dev/videoN node behind ``device``.
+
+    A symlink (``/dev/v4l/by-path/...``, ``/dev/gardyn-upper``) is followed; a
+    plain node or a path that does not exist is returned unchanged, so the
+    error fswebcam reports still names what the operator configured.
+    """
+    if os.path.islink(device):
+        return os.path.realpath(device)
+    return device
+
+
 def capture(device, output_path, resolution=None):
     """Capture a frame from ``device`` to ``output_path``.
 
@@ -48,6 +60,12 @@ def capture(device, output_path, resolution=None):
     place when it fails and a stale frame would otherwise pass for a fresh one.
     """
     resolution = resolution or config.CAMERA_RESOLUTION
+    # Accept /dev/v4l/by-path/... (and any other symlink) as the device. Those
+    # names pin a camera to its USB port, which matters when the two cameras
+    # share vendor:product and no serial, so /dev/videoN follows whichever
+    # enumerated first. fswebcam cannot be handed the by-path name itself: it
+    # parses "a:b" as source:device, and by-path names contain colons.
+    device = resolve_device(device)
     cmd = [
         "fswebcam",
         "-d",
