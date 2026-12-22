@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import Timer
 
@@ -2298,8 +2299,33 @@ def publish_water_level(client):
                 break
 
 
+@contextmanager
+def full_light_for_capture():
+    """Hold the light at 100% while the cameras capture, when configured.
+
+    Tower 3's USB camera hub only enumerates reliably while the light is steady
+    at 0% or 100%, and a step between two levels resets it now and then. With
+    ``LIGHT_ON_VIA_FULL_SECONDS`` set, a capture under a partial light goes to
+    full, waits for the hub, captures, and only then steps back down -- so a
+    reset on the way down costs nothing until the next capture, which heals it
+    again. A no-op when unconfigured, or when the light is already off or full.
+    """
+    hold = config.LIGHT_ON_VIA_FULL_SECONDS
+    level = light.get_brightness() if hold > 0 else 0
+    if not (hold > 0 and 0 < level < 100):
+        yield
+        return
+    logger.info("Holding the light at 100%% for %ss so the camera hub enumerates", hold)
+    light.set_brightness(100)
+    sleep(hold)
+    try:
+        yield
+    finally:
+        light.set_brightness(level)
+
+
 def capture_and_publish_images(client):
-    """Capture one frame from each camera, archive it, and publish both JPEGs.
+    """Capture one frame from each camera, archive it, and publish the JPEGs.
 
     Goes through ``camera_mod.capture`` rather than building its own fswebcam
     argv. That module documents itself as the single home for capture behaviour
@@ -2307,24 +2333,31 @@ def capture_and_publish_images(client):
     the point, the lock that stops two captures colliding on one USB node lives
     there. This function runs on the hourly thread *and* on the thread
     ``refresh/all`` spawns, so it was the likeliest pair to collide.
+
+    Each camera is captured, archived and published on its own: a tower with
+    one dead camera still gets the other's frame to HA, and the failure is
+    raised afterwards so the caller logs it.
     """
-    camera_mod.capture(UPPER_CAMERA_DEVICE, UPPER_IMAGE_PATH, CAMERA_RESOLUTION)
-    logger.info(f"Captured image from upper camera ({UPPER_CAMERA_DEVICE})")
-
-    camera_mod.capture(LOWER_CAMERA_DEVICE, LOWER_IMAGE_PATH, CAMERA_RESOLUTION)
-    logger.info(f"Captured image from lower camera ({LOWER_CAMERA_DEVICE})")
-
-    # Archive timestamped frames for timelapse assembly.
-    camera_mod.archive_frame(UPPER_IMAGE_PATH, "upper")
-    camera_mod.archive_frame(LOWER_IMAGE_PATH, "lower")
-
-    with open(UPPER_IMAGE_PATH, "rb") as f:
-        client.publish(BASE_TOPIC + "/image/upper_camera", payload=f.read(), qos=0, retain=True)
-        logger.info("Published image to /image/upper_camera")
-
-    with open(LOWER_IMAGE_PATH, "rb") as f:
-        client.publish(BASE_TOPIC + "/image/lower_camera", payload=f.read(), qos=0, retain=True)
-        logger.info("Published image to /image/lower_camera")
+    cameras = (
+        ("upper", UPPER_CAMERA_DEVICE, UPPER_IMAGE_PATH, BASE_TOPIC + "/image/upper_camera"),
+        ("lower", LOWER_CAMERA_DEVICE, LOWER_IMAGE_PATH, BASE_TOPIC + "/image/lower_camera"),
+    )
+    failures = []
+    with full_light_for_capture():
+        for cam, device, path, topic in cameras:
+            try:
+                camera_mod.capture(device, path, CAMERA_RESOLUTION)
+            except (subprocess.CalledProcessError, camera_mod.CameraError) as exc:
+                failures.append(f"{cam} camera ({device}): {exc}")
+                continue
+            logger.info(f"Captured image from {cam} camera ({device})")
+            # Archive timestamped frames for timelapse assembly.
+            camera_mod.archive_frame(path, cam)
+            with open(path, "rb") as f:
+                client.publish(topic, payload=f.read(), qos=0, retain=True)
+            logger.info("Published image to /image/%s_camera", cam)
+    if failures:
+        raise camera_mod.CameraError("; ".join(failures))
 
 
 def refresh_all(client):
