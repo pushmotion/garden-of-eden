@@ -133,6 +133,10 @@ MODELS = {
 # ---------------------------------------------------------------------------
 LIGHT_PIN = _get_int("LIGHT_PIN", 18)
 LIGHT_FREQUENCY = _get_int("LIGHT_FREQUENCY", 8000)
+# Seconds to hold the light at 100% when it goes from off to a partial level.
+# 0 disables. Tower 3's USB camera hub resets whenever the LED driver starts
+# at a partial duty, but comes up and stays up if the light starts at full.
+LIGHT_ON_VIA_FULL_SECONDS = _get_float("LIGHT_ON_VIA_FULL_SECONDS", 0)
 
 PUMP_PIN = _get_int("PUMP_PIN", 24)
 PUMP_FREQUENCY = _get_int("PUMP_FREQUENCY", 50)

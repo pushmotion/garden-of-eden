@@ -765,6 +765,19 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   than aborting the whole run.
 - **Camera freshness.** `IMAGE_INTERVAL_SECONDS` defaults to 3600, so dashboard
   images look stale between captures. Use Refresh All for an immediate frame.
+- **Tower 3's camera hub resets when the light starts at a partial duty.** The
+  whole USB hub (not just a camera) drops off the bus within seconds of the
+  light going from off to any partial level, 5% included, and only re-enumerates
+  when the light is off. It is not load: the Pi reports no under-voltage, and
+  the hub stays up when the light goes to 100% first and then steps down to the
+  setpoint, at any PWM frequency. Tower 1 has the same Genesys hub and never
+  does this. `LIGHT_ON_VIA_FULL_SECONDS=5` on tower 3 makes every off-to-partial
+  transition (schedule, API, MQTT restore after a restart) pass through 100%
+  for five seconds. Both cameras on every tower are the same Alcorlink part
+  with no serial, so `/dev/videoN` follows enumeration order; the `.env`
+  camera devices on towers 2 and 3 are `/dev/v4l/by-path/...` names, which
+  `capture()` resolves before calling fswebcam (it parses the colons in a
+  by-path name as `source:device`).
 - **The dry-run guard fails open, deliberately and everywhere.** A failed
   distance read, a stale verdict, a corrupt state file, an unparseable timestamp
   — all let the pump run. Withholding water indefinitely is a worse failure than

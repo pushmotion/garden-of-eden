@@ -102,6 +102,13 @@ class Light:
         if 0 <= duty_cycle_percentage <= 100:
             # gpiozero's PWMLED uses a 0-1 scale for duty cycle
             duty = duty_cycle_percentage / 100.0
+            hold = config.LIGHT_ON_VIA_FULL_SECONDS
+            if hold > 0 and 0 < duty < 1 and self.led.value == 0:
+                # Off -> partial duty resets some towers' USB camera hub; the hub
+                # survives if the light starts at full and steps down from there.
+                logging.info(f"Light starting at 100% for {hold}s before {duty_cycle_percentage}%")
+                self.led.value = 1
+                time.sleep(hold)
             logging.info(f"Setting light duty_cycle to {duty_cycle_percentage}%")
             self.led.value = duty
         else:

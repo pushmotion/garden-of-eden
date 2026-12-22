@@ -41,6 +41,37 @@ class TestLight(unittest.TestCase):
         self.light.set_brightness(valid_brightness)
         self.assertEqual(self.mock_led.value * 100, valid_brightness)
 
+    @patch("app.sensors.light.light.time.sleep")
+    def test_off_to_partial_passes_through_full_when_configured(self, mock_sleep):
+        self.mock_led.value = 0
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 5):
+            self.light.set_brightness(65)
+        mock_sleep.assert_called_once_with(5)
+        self.assertEqual(self.mock_led.value, 0.65)
+
+    @patch("app.sensors.light.light.time.sleep")
+    def test_partial_to_partial_skips_the_full_hold(self, mock_sleep):
+        self.mock_led.value = 0.8
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 5):
+            self.light.set_brightness(65)
+        mock_sleep.assert_not_called()
+        self.assertEqual(self.mock_led.value, 0.65)
+
+    @patch("app.sensors.light.light.time.sleep")
+    def test_full_hold_off_by_default(self, mock_sleep):
+        self.mock_led.value = 0
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 0):
+            self.light.set_brightness(65)
+        mock_sleep.assert_not_called()
+
+    @patch("app.sensors.light.light.time.sleep")
+    def test_full_hold_skipped_for_off_and_full(self, mock_sleep):
+        with patch("app.sensors.light.light.config.LIGHT_ON_VIA_FULL_SECONDS", 5):
+            self.mock_led.value = 0
+            self.light.set_brightness(100)
+            self.light.set_brightness(0)
+        mock_sleep.assert_not_called()
+
     def test_set_brightness_invalid(self):
         with self.assertRaises(ValueError):
             self.light.set_brightness(110)
