@@ -11,7 +11,11 @@ on:
 jobs:
   test:
     name: Lint & test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became Ubuntu 26.04 in December 2026 and setup-python
+    # has no 3.9 build for it, which failed the 3.9 job and, because the towers'
+    # nightly update is gated on green CI for the SHA, blocked deployment. 3.9
+    # stays in the matrix because the Pi Zero W towers run it (bullseye).
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
