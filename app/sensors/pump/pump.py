@@ -1,10 +1,14 @@
 import argparse
+import os
 import sys
 
 import pigpio
 from gpiozero import PWMLED
 from gpiozero.pins.pigpio import PiGPIOFactory
 
+# Run directly (`python app/sensors/pump/pump.py --off`) only this file's
+# directory is on sys.path, so `import config` fails. Same fix as humidity.py.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 import config
 from app.lib import hardware
 

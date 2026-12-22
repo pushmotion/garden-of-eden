@@ -763,7 +763,11 @@
     // A range input with no value attribute parks at its midpoint, so the UI used
     // to claim 50% while the hardware was off. Seed both the slider and its label
     // from the real value.
-    function setSlider(id, v) { $(id).value = Math.round(+v || 0); lbl(id); }
+    // Skips a slider the user is dragging, so a periodic re-sync cannot yank it.
+    function setSlider(id, v) { if (document.activeElement === $(id)) return; $(id).value = Math.round(+v || 0); lbl(id); }
+    // Cron, Home Assistant and the button all change the light and pump behind
+    // this page's back, so the toggles and sliders re-read the device every 10 s
+    // and whenever the tab comes back into view (unlocking a phone).
     async function syncToggles() {
       try { setSlider("brightness", (await get("/light/brightness")).value); setActive("light", +$("brightness").value > 0); } catch {}
       try { setSlider("speed", (await get("/pump/speed")).value); setActive("pump", +$("speed").value > 0); } catch {}
@@ -1247,6 +1251,8 @@
     loadSystem(); refresh(); loadGrow(); loadSchedule(); loadPods(); loadCams(); loadTimelapses(); syncToggles(); ping();
     loadNext(); loadOnce(); loadCronState(); loadClean();
     setInterval(refresh, 30000);
+    setInterval(syncToggles, 10000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) syncToggles(); });
     // "in 12 min" goes stale on its own even when nothing changes, and a one-off
     // disappears once it fires, so re-read both on a slow timer.
     setInterval(() => { loadNext(); loadOnce(); }, 60000);

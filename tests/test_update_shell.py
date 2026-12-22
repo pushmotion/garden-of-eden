@@ -8,6 +8,16 @@ import unittest
 from pathlib import Path
 
 
+class UpdateScriptSourceTests(unittest.TestCase):
+    def test_unit_check_has_no_pipe(self):
+        """`systemctl list-unit-files | grep -q` returns 141 under pipefail (grep
+        exits first, systemctl gets SIGPIPE), so the restart loop never ran and
+        nightly updates left stale services running (upstream iot-root#152)."""
+        source = (Path(__file__).resolve().parents[1] / "bin/autoupdate.sh").read_text()
+        self.assertNotIn("list-unit-files |", source)
+        self.assertIn('systemctl cat "$svc"', source)
+
+
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires bash")
 class UpdateShellTests(unittest.TestCase):
     def test_failed_ci_or_dependencies_cannot_activate_or_restart(self):

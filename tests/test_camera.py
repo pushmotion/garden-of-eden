@@ -1,7 +1,11 @@
+import os
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from app import create_app
+from app.sensors.camera import camera
 
 
 class CameraRouteTestCase(unittest.TestCase):
@@ -37,6 +41,55 @@ class CameraRouteTestCase(unittest.TestCase):
         resp = self.client.get("/camera/timelapse/lower")
         self.assertEqual(resp.status_code, 200)
         mock_send_file.assert_called_once()
+
+
+class CaptureJudgesTheImageTestCase(unittest.TestCase):
+    """fswebcam exits 0 and writes nothing when the camera is unplugged
+    (upstream iot-root#144), so capture() must judge the file, not the code."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "frame.jpg")
+        lock_patch = patch("app.sensors.camera.camera.file_lock")
+        self.mock_lock = lock_patch.start()
+        self.mock_lock.return_value.__enter__ = lambda *a: None
+        self.mock_lock.return_value.__exit__ = lambda *a: None
+        self.addCleanup(lock_patch.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def _run(self, write=None):
+        def fake_run(cmd, **kwargs):
+            if write is not None:
+                with open(self.out, "wb") as fh:
+                    fh.write(write)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"stat: No such file")
+
+        return patch("app.sensors.camera.camera.subprocess.run", side_effect=fake_run)
+
+    def test_no_file_raises(self):
+        with self._run(write=None):
+            with self.assertRaises(camera.CameraError) as ctx:
+                camera.capture("/dev/video9", self.out)
+        self.assertIn("/dev/video9", str(ctx.exception))
+        self.assertIn("No such file", str(ctx.exception))
+
+    def test_empty_file_raises(self):
+        with self._run(write=b""):
+            with self.assertRaises(camera.CameraError):
+                camera.capture("/dev/video9", self.out)
+
+    def test_stale_frame_is_removed_before_capture(self):
+        with open(self.out, "wb") as fh:
+            fh.write(b"old frame")
+        with self._run(write=None):
+            with self.assertRaises(camera.CameraError):
+                camera.capture("/dev/video9", self.out)
+        self.assertFalse(os.path.exists(self.out), "stale frame would pass for a fresh one")
+
+    def test_success_returns_path(self):
+        with self._run(write=b"\xff\xd8jpeg"):
+            self.assertEqual(camera.capture("/dev/video0", self.out), self.out)
+        self.assertTrue(os.path.getsize(self.out) > 0)
 
 
 if __name__ == "__main__":

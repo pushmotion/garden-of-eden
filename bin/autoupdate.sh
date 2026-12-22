@@ -78,7 +78,11 @@ log "pulled to $(git rev-parse --short HEAD)"
 # Restart only the installed services. This is reached only when code changed.
 "$INSTALL_DIR/venv/bin/python" -c 'from app.sensors.schedule import schedule; schedule.refresh()'
 for svc in mqtt.service garden-api.service; do
-    if systemctl list-unit-files | grep -q "^${svc}"; then
+    # Do not pipe `systemctl list-unit-files` into `grep -q` here: grep exits at
+    # the first match, systemctl gets SIGPIPE, and under `pipefail` the pipeline
+    # returns 141, so the restart loop never ran and every nightly update left
+    # the old code running (upstream iot-root#152). `systemctl cat` has no pipe.
+    if systemctl cat "$svc" >/dev/null 2>&1; then
         if ! sudo systemctl restart "$svc"; then
             log "restart failed for $svc; activation remains pending for retry"
             exit 1

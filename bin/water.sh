@@ -141,7 +141,7 @@ cleaning_in_progress() {
 # do it silently, from the trap, long after the run appeared to succeed.
 clean_up() {
     if cleaning_in_progress; then
-        echo "Cleaning run in progress; leaving the pump alone."
+        log_event info "Cleaning run in progress; leaving the pump alone."
         return 0
     fi
     turn_off_water

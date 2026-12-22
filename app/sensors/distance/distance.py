@@ -1,9 +1,14 @@
 # distance.py
 
+import os
+import sys
 
 from gpiozero import DistanceSensor
 from gpiozero.pins.pigpio import PiGPIOFactory
 
+# Run directly (`python app/sensors/distance/distance.py`) only this file's
+# directory is on sys.path, so `import config` fails. Same fix as humidity.py.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../..")))
 import config
 
 

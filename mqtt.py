@@ -2386,7 +2386,7 @@ def publish_images(client):
     while True:
         try:
             capture_and_publish_images(client)
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, camera_mod.CameraError) as e:
             logger.error(f"Camera capture failed: {e}")
         except Exception:
             logger.exception("Unexpected error during image capture/publish")

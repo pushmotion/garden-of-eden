@@ -32,11 +32,20 @@ logger = logging.getLogger(__name__)
 _capture_lock = threading.Lock()
 
 
+class CameraError(RuntimeError):
+    """fswebcam ran but produced no image (camera unplugged or dead)."""
+
+
 def capture(device, output_path, resolution=None):
     """Capture a frame from ``device`` to ``output_path``.
 
-    Returns the output path on success, or raises CalledProcessError/OSError.
-    Blocks while another capture is in flight.
+    Returns the output path on success, or raises CameraError,
+    CalledProcessError or OSError. Blocks while another capture is in flight.
+
+    fswebcam exits 0 when the device is missing and writes nothing, so the
+    result is judged by the image, not the exit code (upstream iot-root#144).
+    Any earlier frame is removed first, because fswebcam leaves the old file in
+    place when it fails and a stale frame would otherwise pass for a fresh one.
     """
     resolution = resolution or config.CAMERA_RESOLUTION
     cmd = [
@@ -54,7 +63,19 @@ def capture(device, output_path, resolution=None):
     ]
     with _capture_lock, file_lock(config.STATE_FILE + ".camera.lock"):
         logger.info("Capturing image from %s -> %s", device, output_path)
-        subprocess.run(cmd, capture_output=True, check=True, timeout=CAPTURE_TIMEOUT_SECONDS)
+        try:
+            os.remove(output_path)
+        except FileNotFoundError:
+            pass
+        result = subprocess.run(
+            cmd, capture_output=True, check=True, timeout=CAPTURE_TIMEOUT_SECONDS
+        )
+        if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+            stderr = (result.stderr or b"").decode(errors="replace").strip()
+            detail = f": {stderr}" if stderr else ""
+            raise CameraError(
+                f"fswebcam wrote no image from {device} (is the camera connected?){detail}"
+            )
     return output_path
 
 
