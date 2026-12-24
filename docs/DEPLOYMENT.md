@@ -778,6 +778,16 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   camera devices on towers 2 and 3 are `/dev/v4l/by-path/...` names, which
   `capture()` resolves before calling fswebcam (it parses the colons in a
   by-path name as `source:device`).
+- **A written image is not proof of a good frame.** fswebcam decodes and
+  re-encodes every frame and libjpeg repairs damage silently, so a frame cut
+  short or spliced by a marginal USB link is saved as a valid JPEG of a torn
+  picture. `capture()` therefore asks fswebcam for the raw frame too
+  (`--dumpframe`), walks its JPEG structure, and rejects a torn one, keeping it
+  as `<image>.torn` for diagnosis. It also forces `-p MJPEG`, because a UVC
+  camera keeps whatever format it last used and two identical cameras can come
+  up one MJPEG and one YUYV. `CAMERA_CHECK_FRAMES=false` turns the check off if
+  a tower ever rejects good frames. The walk is structural only: a frame whose
+  payload was swapped mid-scan without any marker damage still passes.
 - **The dry-run guard fails open, deliberately and everywhere.** A failed
   distance read, a stale verdict, a corrupt state file, an unparseable timestamp
   — all let the pump run. Withholding water indefinitely is a worse failure than

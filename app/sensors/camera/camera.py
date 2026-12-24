@@ -33,7 +33,95 @@ _capture_lock = threading.Lock()
 
 
 class CameraError(RuntimeError):
-    """fswebcam ran but produced no image (camera unplugged or dead)."""
+    """fswebcam ran but produced no usable image (camera unplugged, dead, or
+    the frame it delivered was torn)."""
+
+
+# Markers that may appear inside entropy-coded scan data without ending it.
+_RST_FIRST, _RST_LAST = 0xD0, 0xD7
+# Markers that may legitimately follow a scan in a multi-scan file (tables for
+# the next scan, or the next scan itself). A camera's baseline MJPEG has one
+# scan, but a second one is not damage.
+_INTER_SCAN_MARKERS = {0xC4, 0xDB, 0xDD, 0xDA}
+
+
+def torn_frame_reason(data):
+    """Why ``data`` is not one whole JPEG frame, or None if it is.
+
+    This is a structural walk, not a decode: every header segment must fit,
+    the scan must run to an EOI marker, and nothing but byte stuffing, restart
+    markers and inter-scan tables may appear inside it. Restart markers must
+    arrive in order when the frame uses them. It catches the common UVC
+    failures -- a frame cut short, or two frames spliced together -- without
+    the Huffman decode that would be too slow in Python on a Pi Zero.
+
+    Bytes after the EOI are ignored: fswebcam dumps the whole V4L2 buffer, and
+    uvcvideo sizes that for the camera's largest frame, so the JPEG is followed
+    by megabytes of zero padding.
+    """
+    n = len(data)
+    if not data.startswith(b"\xff\xd8"):
+        return "frame does not start with a JPEG SOI marker"
+    pos = 2
+    restart_interval = 0
+    expected_rst = 0
+    scans = 0
+    while True:
+        if pos + 2 > n:
+            return "frame ends inside the headers (no scan, no EOI)"
+        if data[pos] != 0xFF:
+            return f"expected a marker at byte {pos}, found 0x{data[pos]:02x}"
+        marker = data[pos + 1]
+        if marker == 0xFF:  # fill byte before a marker
+            pos += 1
+            continue
+        if marker == 0xD8:
+            return "a second SOI marker inside the headers"
+        if marker == 0xD9:
+            return "EOI before any scan data" if not scans else None
+        if _RST_FIRST <= marker <= _RST_LAST or marker == 0x01:
+            pos += 2  # standalone marker, no length
+            continue
+        if pos + 4 > n:
+            return "frame ends inside a segment header"
+        length = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        if length < 2 or pos + 2 + length > n:
+            return f"segment 0x{marker:02x} at byte {pos} overruns the frame"
+        if marker == 0xDD and length >= 4:
+            restart_interval = int.from_bytes(data[pos + 4 : pos + 6], "big")
+            expected_rst = 0
+        pos += 2 + length
+        if marker != 0xDA:
+            continue
+        # Entropy-coded data: walk marker to marker until something ends it.
+        scans += 1
+        while True:
+            ff = data.find(b"\xff", pos)
+            if ff < 0 or ff + 1 >= n:
+                return "scan runs off the end of the frame (no EOI marker)"
+            nxt = data[ff + 1]
+            if nxt == 0x00:  # stuffed 0xFF data byte
+                pos = ff + 2
+                continue
+            if nxt == 0xFF:  # fill byte
+                pos = ff + 1
+                continue
+            if _RST_FIRST <= nxt <= _RST_LAST:
+                if restart_interval:
+                    got = nxt - _RST_FIRST
+                    if got != expected_rst:
+                        return f"restart marker RST{got} where RST{expected_rst} was due"
+                    expected_rst = (expected_rst + 1) % 8
+                pos = ff + 2
+                continue
+            if nxt == 0xD9:
+                return None
+            if nxt in _INTER_SCAN_MARKERS:
+                pos = ff
+                break
+            if nxt == 0xD8:
+                return "a second frame starts inside the scan (spliced frames)"
+            return f"unexpected marker 0x{nxt:02x} inside the scan"
 
 
 def resolve_device(device):
@@ -58,6 +146,16 @@ def capture(device, output_path, resolution=None):
     result is judged by the image, not the exit code (upstream iot-root#144).
     Any earlier frame is removed first, because fswebcam leaves the old file in
     place when it fails and a stale frame would otherwise pass for a fresh one.
+
+    A frame that *was* written is not trusted either. fswebcam decodes and
+    re-encodes every frame, and libjpeg silently repairs damage, so a frame cut
+    short or spliced by a flaky USB link is saved as a valid JPEG of a torn
+    picture. With CAMERA_CHECK_FRAMES the raw frame the camera delivered is
+    dumped beside the image and checked structurally; a torn one is kept as
+    ``<output>.torn`` for diagnosis and CameraError is raised. Checking a raw
+    frame only makes sense when it is the frame in the image, so one frame is
+    captured rather than the two the MQTT path used to average -- on an MJPEG
+    camera the averaging bought nothing visible anyway.
     """
     resolution = resolution or config.CAMERA_RESOLUTION
     # Accept /dev/v4l/by-path/... (and any other symlink) as the device. Those
@@ -66,6 +164,7 @@ def capture(device, output_path, resolution=None):
     # enumerated first. fswebcam cannot be handed the by-path name itself: it
     # parses "a:b" as source:device, and by-path names contain colons.
     device = resolve_device(device)
+    raw_path = output_path + ".raw"
     cmd = [
         "fswebcam",
         "-d",
@@ -73,28 +172,70 @@ def capture(device, output_path, resolution=None):
         "--no-banner",
         "-r",
         resolution,
+        # Ask for MJPEG explicitly. A UVC camera keeps whatever format it last
+        # used, so two identical cameras can come up one MJPEG and one YUYV,
+        # and only an MJPEG raw frame can be checked for tearing below.
+        "-p",
+        "MJPEG",
         "-S",
         "2",  # skip initial frames so exposure settles
         "-F",
-        "2",  # then average two, which is what the MQTT path has always done
-        output_path,
+        "1",
     ]
+    if config.CAMERA_CHECK_FRAMES:
+        cmd += ["--dumpframe", raw_path]
+    cmd.append(output_path)
     with _capture_lock, file_lock(config.STATE_FILE + ".camera.lock"):
         logger.info("Capturing image from %s -> %s", device, output_path)
+        for stale in (output_path, raw_path):
+            try:
+                os.remove(stale)
+            except FileNotFoundError:
+                pass
         try:
-            os.remove(output_path)
-        except FileNotFoundError:
-            pass
-        result = subprocess.run(
-            cmd, capture_output=True, check=True, timeout=CAPTURE_TIMEOUT_SECONDS
-        )
-        if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
-            stderr = (result.stderr or b"").decode(errors="replace").strip()
-            detail = f": {stderr}" if stderr else ""
-            raise CameraError(
-                f"fswebcam wrote no image from {device} (is the camera connected?){detail}"
+            result = subprocess.run(
+                cmd, capture_output=True, check=True, timeout=CAPTURE_TIMEOUT_SECONDS
             )
+            if not os.path.exists(output_path) or os.path.getsize(output_path) == 0:
+                stderr = (result.stderr or b"").decode(errors="replace").strip()
+                detail = f": {stderr}" if stderr else ""
+                raise CameraError(
+                    f"fswebcam wrote no image from {device} (is the camera connected?){detail}"
+                )
+            if config.CAMERA_CHECK_FRAMES:
+                _reject_if_torn(device, output_path, raw_path)
+        finally:
+            # The dump is the camera's whole V4L2 buffer, megabytes on a tmpfs
+            # /tmp, so never leave it behind.
+            try:
+                os.remove(raw_path)
+            except FileNotFoundError:
+                pass
     return output_path
+
+
+def _reject_if_torn(device, output_path, raw_path):
+    """Raise CameraError if the raw frame behind ``output_path`` is torn.
+
+    Fails *open* when there is no raw frame to judge (an fswebcam without
+    ``--dumpframe``): a check that cannot run must not stop captures.
+    """
+    try:
+        with open(raw_path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        logger.warning("No raw frame dumped for %s; skipping the torn-frame check", device)
+        return
+    reason = torn_frame_reason(raw)
+    if reason is None:
+        return
+    torn_path = output_path + ".torn"
+    try:
+        os.replace(output_path, torn_path)
+    except OSError:
+        torn_path = None
+    kept = f"; image kept as {torn_path}" if torn_path else ""
+    raise CameraError(f"torn frame from {device}: {reason}{kept}")
 
 
 def capture_upper():

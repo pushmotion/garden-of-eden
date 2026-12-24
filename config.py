@@ -314,6 +314,11 @@ LOWER_CAMERA_DEVICE = os.getenv("LOWER_CAMERA_DEVICE", "/dev/video2")
 UPPER_IMAGE_PATH = os.getenv("UPPER_IMAGE_PATH", "/tmp/upper_camera.jpg")
 LOWER_IMAGE_PATH = os.getenv("LOWER_IMAGE_PATH", "/tmp/lower_camera.jpg")
 CAMERA_RESOLUTION = os.getenv("CAMERA_RESOLUTION", "640x480")
+# Inspect the raw frame the camera delivered and reject a torn one. fswebcam
+# re-encodes every frame and libjpeg quietly repairs damage, so a frame cut
+# short by a flaky USB link still lands on disk as a valid JPEG of a torn
+# picture; only the raw frame shows it. Off only if a tower rejects good frames.
+CAMERA_CHECK_FRAMES = _get_bool("CAMERA_CHECK_FRAMES", True)
 IMAGE_INTERVAL_SECONDS = _get_int("IMAGE_INTERVAL_SECONDS", 3600)
 
 # Timelapse: archive a timestamped frame on each capture, capped at MAX_FRAMES,
