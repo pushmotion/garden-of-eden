@@ -810,6 +810,14 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   upper camera logs intermittent `-71` UVC probe errors. Next step is physical:
   swap the two camera leads at the hub daughterboard's white connectors to tell
   a dead port from a dead camera or cable.
+  Asked directly (USB GetPortStatus to the hub chip over usbfs, services
+  stopped, 2026-12-24) the dead port answers POWER=1 CONNECTION=0 on both towers,
+  and a PORT_RESET or power clear/set sent to the chip changes nothing; a fresh
+  kernel boot enumerates only the upper camera at t+6 s, before any project code
+  runs. Both hubs are ganged-power, so no software can cut one port. Caution: an
+  ffmpeg/v4l2-ctl 640x480 MJPEG stream on tower 2's upper camera hung the USB
+  stack and the hardware watchdog rebooted the Pi, twice. Do not raw-stream the
+  cameras there; fswebcam through the service is fine.
 - **The dry-run guard fails open, deliberately and everywhere.** A failed
   distance read, a stale verdict, a corrupt state file, an unparseable timestamp
   — all let the pump run. Withholding water indefinitely is a worse failure than
