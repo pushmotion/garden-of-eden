@@ -47,6 +47,8 @@ STATE_TOPICS_NOT_DRIVEN_HERE = {
     # Camera frames are binary and come from fswebcam.
     "image/upper_camera": "published by capture_and_publish_images()",
     "image/lower_camera": "published by capture_and_publish_images()",
+    "image/upper_camera/availability": "published by capture_and_publish_images()",
+    "image/lower_camera/availability": "published by capture_and_publish_images()",
     # Driven by physical presses, via publish_button_event().
     "button/event": "published on a physical button press",
     # Emitted by the logging handler when a WARNING+ record is emitted.

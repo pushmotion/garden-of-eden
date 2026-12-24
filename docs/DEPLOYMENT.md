@@ -343,7 +343,7 @@ unless the pump is submerged.
 **[`docs/homeassistant/pm-example.yaml`](homeassistant/pm-example.yaml) is the
 dashboard these towers use.** It is a Sections layout (HA 2024.3+) grouped by
 function — status first, then lighting, pump, one-time runs, environment,
-cameras, diagnostics, and it is the only example covering all 49 discovered
+cameras, diagnostics, and it is the only example covering all 51 discovered
 entities. `lovelace-example.yaml` alongside it is the older plain card list and
 a **subset** — 25 entities, with one-time pump runs, the derived water readings
 (depth/gallons), the refresh controls and the diagnostic log all absent. Keep it
@@ -788,12 +788,18 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   up one MJPEG and one YUYV. `CAMERA_CHECK_FRAMES=false` turns the check off if
   a tower ever rejects good frames. The walk is structural only: a frame whose
   payload was swapped mid-scan without any marker damage still passes.
-- **A dead camera reads "unavailable" in HA, not its last frame.** Image topics
-  are retained, so for six weeks tower 2's lower camera entity showed a Nov 12
-  picture as current. Each capture now publishes
-  `<base>/image/<cam>_camera/availability` (`online`/`offline`, retained) and a
+- **A dead camera shows as "Disconnected" in HA, and its old frame is cleared.**
+  Image topics are retained, so for six weeks tower 2's lower camera entity
+  showed a Nov 12 picture as current. Each capture now publishes
+  `<base>/image/<cam>_camera/availability` (`online`/`offline`, retained), read
+  by a `connectivity` binary sensor per camera ("Upper Camera Connected"), and a
   failed capture also clears the retained image with an empty payload. The image
-  entities list that topic beside the device LWT with `availability_mode: all`.
+  entities themselves carry **no** availability, not even the device LWT: on HA
+  2026.9.4 an MQTT image entity with any availability setting is permanently
+  unavailable, while a sensor with the identical setting is fine. Verified on
+  2026-12-24 with the device LWT alone, a camera topic alone, and a list of both;
+  each entity went unavailable the moment its config changed. Upstream's old
+  "the image platform mishandles availability" note was right.
 - **Towers 2 and 3 lost their lower cameras in the same event.** Both lower
   archives end at 07:00-07:10 on 2026-11-12, the morning all three towers
   rebooted together at ~07:28. Since then neither hub reports anything on that

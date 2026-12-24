@@ -65,28 +65,37 @@ class DiscoveryTestCase(unittest.TestCase):
                 f"missing discovery topic containing {sub!r}",
             )
 
-    def test_image_entities_depend_on_their_own_camera(self):
-        """A dead camera must read unavailable, not show its last retained
-        frame as current (tower 2 served a six-week-old picture that way)."""
+    def test_image_entities_carry_no_availability(self):
+        """On HA 2026.9.4 an MQTT image entity with *any* availability setting
+        (device LWT included) is permanently unavailable, verified 2026-12-24.
+        The camera's health lives on a binary sensor instead."""
         client = FakeClient()
         self.mqtt.send_discovery_messages(client)
         for cam in ("upper", "lower"):
             payload = next(
-                json.loads(p) for t, p in client.published if t.endswith(f"_{cam}_camera/config")
+                json.loads(p)
+                for t, p in client.published
+                if t.startswith("homeassistant/image/") and t.endswith(f"_{cam}_camera/config")
             )
-            self.assertNotIn("availability_topic", payload)
-            self.assertEqual(payload["availability_mode"], "all")
-            topics = [a["topic"] for a in payload["availability"]]
+            for key in ("availability_topic", "availability", "availability_mode"):
+                self.assertNotIn(key, payload, f"{cam} image entity must not carry {key}")
+
+    def test_each_camera_has_a_connected_binary_sensor(self):
+        """A dead camera must show as disconnected, not keep its last retained
+        frame as current (tower 2 served a six-week-old picture that way)."""
+        client = FakeClient()
+        self.mqtt.send_discovery_messages(client)
+        for cam in ("upper", "lower"):
+            topic = f"homeassistant/binary_sensor/gardyn/{config.IDENTIFIER}_{cam}_camera_connected/config"
+            payload = json.loads(dict(client.published)[topic])
             self.assertEqual(
-                topics,
-                [
-                    self.mqtt.AVAILABILITY_TOPIC,
-                    f"{config.BASE_TOPIC}/image/{cam}_camera/availability",
-                ],
+                payload["state_topic"], f"{config.BASE_TOPIC}/image/{cam}_camera/availability"
             )
-            for entry in payload["availability"]:
-                self.assertEqual(entry["payload_available"], "online")
-                self.assertEqual(entry["payload_not_available"], "offline")
+            self.assertEqual(payload["device_class"], "connectivity")
+            self.assertEqual(payload["payload_on"], "online")
+            self.assertEqual(payload["payload_off"], "offline")
+            self.assertEqual(payload["entity_category"], "diagnostic")
+            self.assertEqual(payload["availability_topic"], self.mqtt.AVAILABILITY_TOPIC)
 
     def test_payloads_are_valid_json_with_device(self):
         client = FakeClient()

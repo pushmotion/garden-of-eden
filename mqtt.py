@@ -170,12 +170,16 @@ AVAILABILITY_TOPIC = BASE_TOPIC + "/availability"
 
 
 def camera_availability_topic(cam):
-    """Per-camera availability beside the device LWT.
+    """Whether a camera's last capture worked: ``online`` or ``offline``, retained.
 
     Image topics are retained, so without this a camera that dies keeps
     showing its last frame as current in Home Assistant: tower 2's lower
-    camera served a six-week-old picture that way. Each capture marks its
-    camera online or offline here, and the image entity lists both topics.
+    camera served a six-week-old picture that way. Each capture publishes
+    here, and a ``connectivity`` binary sensor per camera reads it. It is
+    deliberately *not* an availability topic on the image entity: on HA
+    2026.9.4 any availability setting on an MQTT image entity, even the
+    device LWT that every sensor uses, leaves that entity permanently
+    unavailable (verified 2026-12-24 on three variants).
     """
     return f"{BASE_TOPIC}/image/{cam}_camera/availability"
 
@@ -876,15 +880,6 @@ def send_discovery_messages(client):
         "payload_not_available": "offline",
     }
 
-    def avail_entry(topic):
-        # One entry of an ``availability`` list, for an entity that depends on
-        # more than the device LWT.
-        return {
-            "topic": topic,
-            "payload_available": "online",
-            "payload_not_available": "offline",
-        }
-
     def pub(topic, payload, availability=True):
         body = {**payload, **avail} if availability else dict(payload)
         # Pin the entity_id rather than letting HA derive one. Without object_id
@@ -1188,10 +1183,17 @@ def send_discovery_messages(client):
     }
     pub(TEMP_CONFIG_TOPIC, temp_config_payload)
 
-    # Discovery configuration for the two cameras (image entities). Each is
-    # available only while the service is up *and* its own last capture
-    # worked, so a dead camera reads "unavailable" instead of showing its
-    # last retained frame as if it were current.
+    # Discovery configuration for the two cameras: an image entity plus a
+    # "connected" binary sensor each.
+    #
+    # The image entities carry NO availability, not even the device LWT. On
+    # HA 2026.9.4 an MQTT image entity with any availability configured sits
+    # at "unavailable" forever, while a sensor with the identical setting is
+    # fine (tried the device LWT alone, a camera topic alone and a list of
+    # both on 2026-12-24; all three failed, and the entity went unavailable
+    # at the moment its config changed). So the camera's health goes on a
+    # binary sensor, which HA handles correctly, and a failed capture clears
+    # the retained image so the image entity cannot keep serving an old frame.
     for cam in ("upper", "lower"):
         TEMP_CONFIG_TOPIC = f"homeassistant/image/gardyn/{IDENTIFIER}_{cam}_camera/config"
         temp_config_payload = {
@@ -1201,13 +1203,25 @@ def send_discovery_messages(client):
             "encoding": "",
             "content_type": "image/jpeg",
             "device": device_info,
-            "availability": [
-                avail_entry(AVAILABILITY_TOPIC),
-                avail_entry(camera_availability_topic(cam)),
-            ],
-            "availability_mode": "all",
         }
         pub(TEMP_CONFIG_TOPIC, temp_config_payload, availability=False)
+
+        TEMP_CONFIG_TOPIC = (
+            f"homeassistant/binary_sensor/gardyn/{IDENTIFIER}_{cam}_camera_connected/config"
+        )
+        temp_config_payload = {
+            "name": f"{cam.capitalize()} Camera Connected",
+            "unique_id": f"{IDENTIFIER}_{cam}_camera_connected",
+            "platform": "mqtt",
+            "state_topic": camera_availability_topic(cam),
+            "device_class": "connectivity",
+            "payload_on": "online",
+            "payload_off": "offline",
+            "entity_category": "diagnostic",
+            "icon": "mdi:camera",
+            "device": device_info,
+        }
+        pub(TEMP_CONFIG_TOPIC, temp_config_payload)
 
     # Config for the physical button as a Home Assistant event entity (#78).
     # Fires "single"/"double"/"long" so HA automations can react to presses.
@@ -2354,8 +2368,9 @@ def capture_and_publish_images(client):
     Each camera is captured, archived and published on its own: a tower with
     one dead camera still gets the other's frame to HA, and the failure is
     raised afterwards so the caller logs it. A camera that fails is marked
-    offline and its retained frame cleared from the broker, so nothing keeps
-    serving an old picture as current; a camera that works is marked online.
+    offline on its connectivity topic and its retained frame is cleared from
+    the broker, so nothing keeps serving an old picture as current; a camera
+    that works is marked online.
     """
     cameras = (
         ("upper", UPPER_CAMERA_DEVICE, UPPER_IMAGE_PATH, BASE_TOPIC + "/image/upper_camera"),

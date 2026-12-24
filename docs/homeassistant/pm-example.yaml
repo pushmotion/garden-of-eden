@@ -2,7 +2,7 @@
 #
 # One of two examples in this folder:
 #   pm-example.yaml        -- this file: grouped sections, status-first, and the
-#                             only one covering all 49 discovered entities
+#                             only one covering all 51 discovered entities
 #   lovelace-example.yaml  -- plain single-column card list (upstream style),
 #                             a 25-entity SUBSET; see its header for what it omits
 #
@@ -390,6 +390,18 @@ views:
             entity: image.gardyn_01_lower_camera
             name: Lower
             camera_view: auto
+          # Whether each camera's last capture worked. The image entities
+          # cannot carry availability (HA's MQTT image platform mishandles
+          # it), so a dead camera shows here as Disconnected while its
+          # picture above is cleared.
+          - type: entities
+            title: Camera health
+            show_header_toggle: false
+            entities:
+              - entity: binary_sensor.gardyn_01_upper_camera_connected
+                name: Upper camera
+              - entity: binary_sensor.gardyn_01_lower_camera_connected
+                name: Lower camera
 
       # ==================================================================
       # 7. DIAGNOSTICS -- polling, logs, and the physical button. These are

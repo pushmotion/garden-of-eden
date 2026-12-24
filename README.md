@@ -455,7 +455,7 @@ sudo systemctl status mqtt.service
 ### MQTT with HomeAssistant
 
 Every entity is created automatically by MQTT discovery — nothing is added by
-hand. 49 entities appear under one device.
+hand. 51 entities appear under one device.
 
 **Suggested initial entity ids:** `<domain>.<MQTT_IDENTIFIER>_<suffix>`, because
 each discovery payload sets `default_entity_id` to its domain plus `unique_id`.
