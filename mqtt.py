@@ -167,6 +167,19 @@ double_press_timer = None
 
 # MQTT topics for device availability (LWT) and a 'last log' diagnostic feed.
 AVAILABILITY_TOPIC = BASE_TOPIC + "/availability"
+
+
+def camera_availability_topic(cam):
+    """Per-camera availability beside the device LWT.
+
+    Image topics are retained, so without this a camera that dies keeps
+    showing its last frame as current in Home Assistant: tower 2's lower
+    camera served a six-week-old picture that way. Each capture marks its
+    camera online or offline here, and the image entity lists both topics.
+    """
+    return f"{BASE_TOPIC}/image/{cam}_camera/availability"
+
+
 LOG_TOPIC = BASE_TOPIC + "/log"
 
 # Home Assistant's MQTT reset sentinel (homeassistant/components/mqtt/const.py,
@@ -863,6 +876,15 @@ def send_discovery_messages(client):
         "payload_not_available": "offline",
     }
 
+    def avail_entry(topic):
+        # One entry of an ``availability`` list, for an entity that depends on
+        # more than the device LWT.
+        return {
+            "topic": topic,
+            "payload_available": "online",
+            "payload_not_available": "offline",
+        }
+
     def pub(topic, payload, availability=True):
         body = {**payload, **avail} if availability else dict(payload)
         # Pin the entity_id rather than letting HA derive one. Without object_id
@@ -1166,31 +1188,26 @@ def send_discovery_messages(client):
     }
     pub(TEMP_CONFIG_TOPIC, temp_config_payload)
 
-    # Discovery configuration for Camera A (image entity)
-    TEMP_CONFIG_TOPIC = "homeassistant/image/gardyn/" + IDENTIFIER + "_upper_camera/config"
-    temp_config_payload = {
-        "name": "Upper Camera",
-        "unique_id": IDENTIFIER + "_upper_camera",
-        "image_topic": BASE_TOPIC + "/image/upper_camera",
-        "encoding": "",
-        "content_type": "image/jpeg",
-        "device": device_info,
-    }
-    # Image entities aren't gated on availability (the MQTT image platform
-    # mishandles it here) — they just show the last retained frame.
-    pub(TEMP_CONFIG_TOPIC, temp_config_payload, availability=False)
-
-    # Discovery configuration for Camera B (image entity)
-    TEMP_CONFIG_TOPIC = "homeassistant/image/gardyn/" + IDENTIFIER + "_lower_camera/config"
-    temp_config_payload = {
-        "name": "Lower Camera",
-        "unique_id": IDENTIFIER + "_lower_camera",
-        "image_topic": BASE_TOPIC + "/image/lower_camera",
-        "encoding": "",
-        "content_type": "image/jpeg",
-        "device": device_info,
-    }
-    pub(TEMP_CONFIG_TOPIC, temp_config_payload, availability=False)
+    # Discovery configuration for the two cameras (image entities). Each is
+    # available only while the service is up *and* its own last capture
+    # worked, so a dead camera reads "unavailable" instead of showing its
+    # last retained frame as if it were current.
+    for cam in ("upper", "lower"):
+        TEMP_CONFIG_TOPIC = f"homeassistant/image/gardyn/{IDENTIFIER}_{cam}_camera/config"
+        temp_config_payload = {
+            "name": f"{cam.capitalize()} Camera",
+            "unique_id": f"{IDENTIFIER}_{cam}_camera",
+            "image_topic": f"{BASE_TOPIC}/image/{cam}_camera",
+            "encoding": "",
+            "content_type": "image/jpeg",
+            "device": device_info,
+            "availability": [
+                avail_entry(AVAILABILITY_TOPIC),
+                avail_entry(camera_availability_topic(cam)),
+            ],
+            "availability_mode": "all",
+        }
+        pub(TEMP_CONFIG_TOPIC, temp_config_payload, availability=False)
 
     # Config for the physical button as a Home Assistant event entity (#78).
     # Fires "single"/"double"/"long" so HA automations can react to presses.
@@ -2336,7 +2353,9 @@ def capture_and_publish_images(client):
 
     Each camera is captured, archived and published on its own: a tower with
     one dead camera still gets the other's frame to HA, and the failure is
-    raised afterwards so the caller logs it.
+    raised afterwards so the caller logs it. A camera that fails is marked
+    offline and its retained frame cleared from the broker, so nothing keeps
+    serving an old picture as current; a camera that works is marked online.
     """
     cameras = (
         ("upper", UPPER_CAMERA_DEVICE, UPPER_IMAGE_PATH, BASE_TOPIC + "/image/upper_camera"),
@@ -2349,12 +2368,16 @@ def capture_and_publish_images(client):
                 camera_mod.capture(device, path, CAMERA_RESOLUTION)
             except (subprocess.CalledProcessError, camera_mod.CameraError) as exc:
                 failures.append(f"{cam} camera ({device}): {exc}")
+                # An empty retained payload deletes the retained message.
+                client.publish(topic, payload=b"", qos=0, retain=True)
+                client.publish(camera_availability_topic(cam), "offline", retain=True)
                 continue
             logger.info(f"Captured image from {cam} camera ({device})")
             # Archive timestamped frames for timelapse assembly.
             camera_mod.archive_frame(path, cam)
             with open(path, "rb") as f:
                 client.publish(topic, payload=f.read(), qos=0, retain=True)
+            client.publish(camera_availability_topic(cam), "online", retain=True)
             logger.info("Published image to /image/%s_camera", cam)
     if failures:
         raise camera_mod.CameraError("; ".join(failures))

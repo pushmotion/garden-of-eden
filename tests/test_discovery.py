@@ -65,6 +65,29 @@ class DiscoveryTestCase(unittest.TestCase):
                 f"missing discovery topic containing {sub!r}",
             )
 
+    def test_image_entities_depend_on_their_own_camera(self):
+        """A dead camera must read unavailable, not show its last retained
+        frame as current (tower 2 served a six-week-old picture that way)."""
+        client = FakeClient()
+        self.mqtt.send_discovery_messages(client)
+        for cam in ("upper", "lower"):
+            payload = next(
+                json.loads(p) for t, p in client.published if t.endswith(f"_{cam}_camera/config")
+            )
+            self.assertNotIn("availability_topic", payload)
+            self.assertEqual(payload["availability_mode"], "all")
+            topics = [a["topic"] for a in payload["availability"]]
+            self.assertEqual(
+                topics,
+                [
+                    self.mqtt.AVAILABILITY_TOPIC,
+                    f"{config.BASE_TOPIC}/image/{cam}_camera/availability",
+                ],
+            )
+            for entry in payload["availability"]:
+                self.assertEqual(entry["payload_available"], "online")
+                self.assertEqual(entry["payload_not_available"], "offline")
+
     def test_payloads_are_valid_json_with_device(self):
         client = FakeClient()
         self.mqtt.send_discovery_messages(client)

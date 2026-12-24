@@ -788,6 +788,22 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   up one MJPEG and one YUYV. `CAMERA_CHECK_FRAMES=false` turns the check off if
   a tower ever rejects good frames. The walk is structural only: a frame whose
   payload was swapped mid-scan without any marker damage still passes.
+- **A dead camera reads "unavailable" in HA, not its last frame.** Image topics
+  are retained, so for six weeks tower 2's lower camera entity showed a Nov 12
+  picture as current. Each capture now publishes
+  `<base>/image/<cam>_camera/availability` (`online`/`offline`, retained) and a
+  failed capture also clears the retained image with an empty payload. The image
+  entities list that topic beside the device LWT with `availability_mode: all`.
+- **Towers 2 and 3 lost their lower cameras in the same event.** Both lower
+  archives end at 07:00-07:10 on 2026-11-12, the morning all three towers
+  rebooted together at ~07:28. Since then neither hub reports anything on that
+  port: no connect, no failed enumeration, nothing after a real VBUS cycle
+  (tower 2), a port disable/enable (both) or dozens of hub re-enumerations
+  (tower 3). From software the ports are electrically empty. Tower 1 (Home 1.0,
+  different camera harness) kept both cameras through the same event, though its
+  upper camera logs intermittent `-71` UVC probe errors. Next step is physical:
+  swap the two camera leads at the hub daughterboard's white connectors to tell
+  a dead port from a dead camera or cable.
 - **The dry-run guard fails open, deliberately and everywhere.** A failed
   distance read, a stale verdict, a corrupt state file, an unparseable timestamp
   — all let the pump run. Withholding water indefinitely is a worse failure than

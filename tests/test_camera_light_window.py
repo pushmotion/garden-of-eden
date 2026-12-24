@@ -45,6 +45,17 @@ class CaptureLightWindowTestCase(unittest.TestCase):
     def _names(calls):
         return [name for name, _a, _k in calls.mock_calls]
 
+    @staticmethod
+    def _published(client):
+        """(topic, payload, retain) for every publish, in order."""
+        out = []
+        for call in client.publish.call_args_list:
+            args, kwargs = call
+            topic = args[0]
+            payload = kwargs.get("payload", args[1] if len(args) > 1 else None)
+            out.append((topic, payload, kwargs.get("retain")))
+        return out
+
     def test_partial_light_captures_at_full_then_restores(self):
         calls, client, error = self._run(hold=5, level=65.0)
         self.assertIsNone(error)
@@ -62,7 +73,16 @@ class CaptureLightWindowTestCase(unittest.TestCase):
         )
         calls.light.set_brightness.assert_has_calls([mock.call(100), mock.call(65.0)])
         calls.sleep.assert_called_once_with(5)
-        self.assertEqual(client.publish.call_count, 2)
+        self.assertEqual(
+            [(t.split("/", 1)[1], p) for t, p, _r in self._published(client)],
+            [
+                ("image/upper_camera", b"jpg"),
+                ("image/upper_camera/availability", "online"),
+                ("image/lower_camera", b"jpg"),
+                ("image/lower_camera/availability", "online"),
+            ],
+        )
+        self.assertTrue(all(r for _t, _p, r in self._published(client)), "all retained")
 
     def test_light_restored_even_when_a_capture_fails(self):
         calls, client, error = self._run(
@@ -71,15 +91,23 @@ class CaptureLightWindowTestCase(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertIn("lower camera", str(error))
         self.assertEqual(calls.light.set_brightness.call_args, mock.call(65.0))
-        client.publish.assert_called_once()
-        self.assertIn("/image/upper_camera", client.publish.call_args[0][0])
+        published = [(t.split("/", 1)[1], p) for t, p, _r in self._published(client)]
+        self.assertEqual(
+            published,
+            [
+                ("image/upper_camera", b"jpg"),
+                ("image/upper_camera/availability", "online"),
+                ("image/lower_camera", b""),  # clears the retained frame
+                ("image/lower_camera/availability", "offline"),
+            ],
+        )
 
     def test_unconfigured_leaves_the_light_alone(self):
         calls, client, error = self._run(hold=0, level=65.0)
         self.assertIsNone(error)
         calls.light.set_brightness.assert_not_called()
         calls.sleep.assert_not_called()
-        self.assertEqual(client.publish.call_count, 2)
+        self.assertEqual(client.publish.call_count, 4)
 
     def test_light_off_or_full_needs_no_window(self):
         for level in (0, 100.0):
@@ -91,8 +119,16 @@ class CaptureLightWindowTestCase(unittest.TestCase):
             hold=0, level=0, capture_side_effect=[self.mqtt.camera_mod.CameraError("gone"), None]
         )
         self.assertIn("upper camera", str(error))
-        client.publish.assert_called_once()
-        self.assertIn("/image/lower_camera", client.publish.call_args[0][0])
+        published = [(t.split("/", 1)[1], p) for t, p, _r in self._published(client)]
+        self.assertEqual(
+            published,
+            [
+                ("image/upper_camera", b""),
+                ("image/upper_camera/availability", "offline"),
+                ("image/lower_camera", b"jpg"),
+                ("image/lower_camera/availability", "online"),
+            ],
+        )
 
 
 if __name__ == "__main__":
