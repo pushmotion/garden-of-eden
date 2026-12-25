@@ -18,6 +18,7 @@ from gpiozero import Button  # Import gpiozero Button
 import config
 from app.lib import cleaning as cleaning_lib
 from app.lib import grow as grow_lib
+from app.lib import leaf_cover
 from app.lib import state as state_lib
 from app.lib.hardware import current_duty_fraction, detect_model, get_pin_factory
 from app.lib.locking import file_lock, pump_locked
@@ -2416,6 +2417,9 @@ def capture_and_publish_images(client):
             client.publish(camera_availability_topic(cam), "online", retain=True)
             _persist_camera_health(cam, True, None)
             logger.info("Published image to /image/%s_camera", cam)
+            # Leaf cover reads the frame already on disk: one ffmpeg decode,
+            # no second capture, and it never raises.
+            leaf_cover.record(cam, path)
     if failures:
         raise camera_mod.CameraError("; ".join(failures))
 

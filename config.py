@@ -385,6 +385,16 @@ SCHEDULE_FILE = os.path.expanduser(os.getenv("SCHEDULE_FILE", "~/.garden_schedul
 # Per-pod plant tracking (name + shape code). POD_COUNT pods (Gardyn Home = 30).
 POD_COUNT = _get_int("POD_COUNT", 30)
 PODS_FILE = os.path.expanduser(os.getenv("PODS_FILE", "~/.garden_pods.json"))
+# Leaf cover (app/lib/leaf_cover.py): where each pod sits in each camera's
+# picture, placed by eye on the web page, and the per-capture log it appends
+# (``stamp,camera,site,percent``). A capture darker than LEAF_COVER_MIN_LUMA
+# (0-255 mean) is not measured: with the light off, "green" is sensor noise.
+# A pixel is leaf when its excess green (2G-R-B) exceeds LEAF_COVER_EXG_MIN;
+# raise it on a camera whose white balance tints the white tower green.
+POD_SITES_FILE = os.path.expanduser(os.getenv("POD_SITES_FILE", "~/.garden_pod_sites.json"))
+LEAF_COVER_FILE = os.path.expanduser(os.getenv("LEAF_COVER_FILE", "~/leaf-cover.csv"))
+LEAF_COVER_MIN_LUMA = _get_int("LEAF_COVER_MIN_LUMA", 40)
+LEAF_COVER_EXG_MIN = _get_int("LEAF_COVER_EXG_MIN", 24)
 
 # ---------------------------------------------------------------------------
 # Grow-cycle & notifications

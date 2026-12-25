@@ -160,6 +160,15 @@
     .cams { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
     .cam { position:relative; border-radius:14px; overflow:hidden; background:#dde7e0; aspect-ratio:4/3; border:1px solid var(--line); }
     .cam img, .cam video { width:100%; height:100%; object-fit:cover; display:block; background:#000; }
+    .cam svg.sites { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+    .cam.placing { cursor:crosshair; outline:2px solid var(--green); }
+    .sites circle { fill:rgba(76,175,110,.18); stroke:rgba(255,255,255,.85); stroke-width:2; }
+    .sites circle.sel { stroke:var(--green); stroke-width:4; }
+    .sites text { fill:#fff; font-size:34px; font-weight:700; paint-order:stroke; stroke:rgba(0,0,0,.6); stroke-width:6px; }
+    .sitebar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; font-size:.8rem; }
+    .sitebar select, .sitebar input[type=range] { width:auto; }
+    .pod .pcover { font-size:.62rem; color:var(--muted); margin:0 0 5px; }
+    .pod .pcover b { color:var(--text); }
     .cam figcaption { position:absolute; left:10px; bottom:8px; color:#fff; font-size:.72rem; font-weight:600;
       text-shadow:0 1px 4px rgba(0,0,0,.6); }
 
@@ -431,8 +440,18 @@
         </span>
       </h2>
       <div class="cams">
-        <figure class="cam"><img id="cam-upper" alt="upper camera"><figcaption id="cap-upper">Upper</figcaption></figure>
-        <figure class="cam"><img id="cam-lower" alt="lower camera"><figcaption id="cap-lower">Lower</figcaption></figure>
+        <figure class="cam" id="fig-upper" onclick="placeSite('upper', event)"><img id="cam-upper" alt="upper camera"><svg class="sites" id="sites-upper" viewBox="0 0 1000 750" preserveAspectRatio="none"></svg><figcaption id="cap-upper">Upper</figcaption></figure>
+        <figure class="cam" id="fig-lower" onclick="placeSite('lower', event)"><img id="cam-lower" alt="lower camera"><svg class="sites" id="sites-lower" viewBox="0 0 1000 750" preserveAspectRatio="none"></svg><figcaption id="cap-lower">Lower</figcaption></figure>
+      </div>
+      <div class="sitebar">
+        <span class="muted">Leaf cover sites</span>
+        <label class="switch"><input type="checkbox" id="site-place" onchange="renderSites()"><span class="track"></span>place</label>
+        <select id="site-pick" onchange="renderSites()"></select>
+        <label>size <input type="range" id="site-r" min="0.02" max="0.2" step="0.005" value="0.06" oninput="resizeSite()"></label>
+        <button class="ghost" onclick="clearSite()">Clear site</button>
+        <button class="ghost" onclick="saveSites()">Save sites</button>
+        <button class="ghost" onclick="measureCover()">Measure now</button>
+        <span class="muted" id="cover-note"></span>
       </div>
       <h2 style="margin-top:18px">Timelapse
         <span style="display:flex; gap:8px">
@@ -463,7 +482,7 @@
 
     <div class="card">
       <h2>Plants <button class="ghost" onclick="savePods()">Save plants</button></h2>
-      <p class="muted" style="margin:-4px 0 12px">Name each pod and tap the shapes to match the code printed on the physical pod.</p>
+      <p class="muted" style="margin:-4px 0 12px">Name each pod and tap the shapes to match the code printed on the physical pod. Leaf cover is the green share of the pod's patch of the camera picture: place the sites in the Cameras card.</p>
       <div class="towers" id="pods"></div>
     </div>
 
@@ -763,6 +782,109 @@
     async function loadCamHealth() {
       try { needState.cams = await get("/camera/health"); } catch { needState.cams = null; }
       renderNeeds();
+    }
+
+    // ---- Leaf cover: pod sites on the camera pictures ----
+    // A site is a circle in coordinates normalised to the frame (x, y of
+    // width and height, r of width), so a placement survives a change of
+    // capture resolution. The service measures every capture it takes;
+    // "Measure now" re-reads the frames already on disk, never the cameras.
+    const siteState = { sites: { upper: {}, lower: {} }, cover: { upper: {}, lower: {} }, measuredAt: null };
+    const SITE_IDS = Array.from({ length: 30 }, (_, i) => i + 1);
+    function sitePick() { return parseInt($("site-pick").value, 10) || 1; }
+    function siteCam(id) { for (const cam of ["upper", "lower"]) if (siteState.sites[cam][id]) return cam; return null; }
+    function fillSitePick() {
+      const sel = $("site-pick"); const cur = sel.value;
+      sel.innerHTML = SITE_IDS.map(id => `<option value="${id}">${siteOf(id)}${siteCam(id) ? " \u2713" : ""}</option>`).join("");
+      sel.value = cur || "1";
+    }
+    async function loadSites() {
+      try { siteState.sites = await get("/pods/sites"); } catch { }
+      fillSitePick(); renderSites();
+    }
+    async function loadCover() {
+      try {
+        const d = await get("/pods/cover?days=14");
+        siteState.cover = d.history || { upper: {}, lower: {} };
+      } catch { return; }
+      const parts = [];
+      for (const cam of ["upper", "lower"]) {
+        const f = siteState.cover[cam] && siteState.cover[cam].frame;
+        if (f) { parts.push(`${cam} ${Math.round(f.latest.percent)}%`); siteState.measuredAt = f.latest.at; }
+      }
+      $("cover-note").textContent = parts.length ? `canopy ${parts.join(" \u00b7 ")} at ${String(siteState.measuredAt).slice(11, 16)}` : "no measurement yet";
+      renderSites(); renderPods();
+    }
+    function coverSeries(id) {
+      const cam = siteCam(id); if (!cam) return null;
+      return siteState.cover[cam] && siteState.cover[cam][String(id)] || null;
+    }
+    function coverHTML(id) {
+      const s = coverSeries(id);
+      if (!s) return siteCam(id) ? "cover: not measured yet" : "";
+      const now = s.latest.percent;
+      const weekAgo = new Date(new Date(s.latest.at) - 7 * 864e5);
+      let base = null;
+      for (const [t, p] of s.points) { if (new Date(t) <= weekAgo) base = p; else break; }
+      const delta = base == null ? "" : ` \u00b7 ${now - base >= 0 ? "+" : ""}${Math.round(now - base)} in 7d`;
+      return `cover <b>${Math.round(now)}%</b>${delta}`;
+    }
+    function renderSites() {
+      const placing = $("site-place").checked, pick = sitePick();
+      for (const cam of ["upper", "lower"]) {
+        $("fig-" + cam).classList.toggle("placing", placing);
+        const svg = $("sites-" + cam); svg.innerHTML = "";
+        for (const [id, s] of Object.entries(siteState.sites[cam] || {})) {
+          const cx = s.x * 1000, cy = s.y * 750, r = s.r * 1000;
+          const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+          c.setAttribute("cx", cx); c.setAttribute("cy", cy); c.setAttribute("r", r);
+          if (parseInt(id, 10) === pick) c.classList.add("sel");
+          const series = siteState.cover[cam] && siteState.cover[cam][id];
+          if (series) c.style.fill = `rgba(76,175,110,${0.1 + 0.6 * series.latest.percent / 100})`;
+          const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          t.setAttribute("x", cx); t.setAttribute("y", cy - r - 6); t.setAttribute("text-anchor", "middle");
+          t.textContent = siteOf(parseInt(id, 10)) + (series ? ` ${Math.round(series.latest.percent)}%` : "");
+          svg.append(c, t);
+        }
+      }
+      const cur = siteState.sites[siteCam(pick) || "upper"][pick];
+      if (cur) $("site-r").value = cur.r;
+    }
+    function placeSite(cam, ev) {
+      if (!$("site-place").checked) return;
+      const fig = $("fig-" + cam), box = fig.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width));
+      const y = Math.min(1, Math.max(0, (ev.clientY - box.top) / box.height));
+      const id = sitePick();
+      for (const other of ["upper", "lower"]) delete siteState.sites[other][id];
+      siteState.sites[cam][id] = { x: +x.toFixed(4), y: +y.toFixed(4), r: parseFloat($("site-r").value) };
+      // Step to the next site so a tower is placed with thirty clicks.
+      const next = SITE_IDS.find(n => n > id && !siteCam(n));
+      fillSitePick(); if (next) $("site-pick").value = String(next);
+      renderSites();
+    }
+    function resizeSite() {
+      const id = sitePick(), cam = siteCam(id);
+      if (!cam) return;
+      siteState.sites[cam][id].r = parseFloat($("site-r").value); renderSites();
+    }
+    function clearSite() {
+      const id = sitePick();
+      for (const cam of ["upper", "lower"]) delete siteState.sites[cam][id];
+      fillSitePick(); renderSites();
+    }
+    async function saveSites() {
+      const r = await post("/pods/sites", siteState.sites);
+      if (r && r.upper && r.lower) { siteState.sites = r; $("cover-note").textContent = "sites saved"; }
+      else $("cover-note").textContent = "could not save sites";
+      fillSitePick(); renderSites();
+    }
+    async function measureCover() {
+      $("cover-note").textContent = "measuring\u2026";
+      const r = await postQuiet("/pods/cover/run", {});
+      const skipped = Object.entries(r || {}).filter(([, v]) => v && v.skipped).map(([cam, v]) => `${cam}: ${v.skipped}`);
+      await loadCover();
+      if (skipped.length) $("cover-note").textContent = skipped.join(" \u00b7 ");
     }
 
     // ---- Today strip ----
@@ -1312,6 +1434,7 @@
       const custom = document.createElement("input"); custom.placeholder = "custom name"; custom.value = isCustom ? p.name : "";
       custom.style.display = isCustom ? "" : "none";
       const guide = document.createElement("div"); guide.className = "pguide muted"; guide.textContent = guideFor(p.name);
+      const cover = document.createElement("div"); cover.className = "pcover"; cover.innerHTML = coverHTML(p.id);
       const mark = () => cell.classList.toggle("empty", !pods[i].name);
       sel.onchange = () => {
         if (sel.value === "__other__") { custom.style.display = ""; pods[i].name = custom.value; }
@@ -1331,7 +1454,7 @@
         };
         shapes.appendChild(b);
       });
-      cell.append(pn, sel, custom, guide, shapes);
+      cell.append(pn, sel, custom, guide, cover, shapes);
       return cell;
     }
     function renderPods() {
@@ -1454,7 +1577,7 @@
     $("set-caminterval").value = camInterval;
     $("set-units").value = units; applyUnitLabels();
     loadSystem(); refresh(); loadGrow(); loadSchedule(); loadPods(); loadCams(); loadTimelapses(); syncToggles(); ping();
-    loadCamHealth(); loadWaterHistory(7); loadToday();
+    loadCamHealth(); loadWaterHistory(7); loadToday(); loadSites().then(loadCover);
     loadNext(); loadOnce(); loadCronState(); loadClean();
     setInterval(refresh, 30000);
     setInterval(syncToggles, 10000);
@@ -1468,6 +1591,7 @@
     setInterval(ping, 10000);
     setInterval(loadCamHealth, 300000);
     setInterval(loadToday, 60000);
+    setInterval(loadCover, 1800000);
     setInterval(() => loadWaterHistory(), 1800000);
   </script>
 </body>
