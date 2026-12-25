@@ -800,24 +800,27 @@ unpowered or disconnected chip reads as "fine" rather than failing loud.
   2026-12-24 with the device LWT alone, a camera topic alone, and a list of both;
   each entity went unavailable the moment its config changed. Upstream's old
   "the image platform mishandles availability" note was right.
-- **Towers 2 and 3 lost their lower cameras in the same event.** Both lower
-  archives end at 07:00-07:10 on 2026-11-12, the morning all three towers
-  rebooted together at ~07:28. Since then neither hub reports anything on that
-  port: no connect, no failed enumeration, nothing after a real VBUS cycle
-  (tower 2), a port disable/enable (both) or dozens of hub re-enumerations
-  (tower 3). From software the ports are electrically empty. Tower 1 (Home 1.0,
-  different camera harness) kept both cameras through the same event, though its
-  upper camera logs intermittent `-71` UVC probe errors. Next step is physical:
-  swap the two camera leads at the hub daughterboard's white connectors to tell
-  a dead port from a dead camera or cable.
-  Asked directly (USB GetPortStatus to the hub chip over usbfs, services
-  stopped, 2026-12-24) the dead port answers POWER=1 CONNECTION=0 on both towers,
-  and a PORT_RESET or power clear/set sent to the chip changes nothing; a fresh
-  kernel boot enumerates only the upper camera at t+6 s, before any project code
-  runs. Both hubs are ganged-power, so no software can cut one port. Caution: an
-  ffmpeg/v4l2-ctl 640x480 MJPEG stream on tower 2's upper camera hung the USB
-  stack and the hardware watchdog rebooted the Pi, twice. Do not raw-stream the
-  cameras there; fswebcam through the service is fine.
+- **Towers 2 and 3 each lost a camera around the 2026-10-16 fleet reboot, and the
+  archive lied about when.** Before 60f9acd (Nov 29) a failed fswebcam left the
+  old `/tmp` frame in place and the hourly archiver copied it, so a dead camera's
+  `timelapse/<cam>/` is hundreds of byte-identical files. Hash an archive
+  (`md5sum | uniq -c`) before dating anything from it: the "last frame" of both
+  dead cameras was 2026-11-12, which is only the reboot that wiped `/tmp`. Tower 3
+  lost its *lower* camera (hub port 1.2): last real frame 16:03 on Oct 16, torn,
+  after the camera enumerated fully at 14:02 and 15:03 that day; since then dmesg
+  shows only full-speed enumeration attempts (Oct 18, Dec 20) and now nothing, the
+  signature of a damaged high-speed pair in the lead or connector. Tower 2 lost its
+  *upper* camera (port 1.3; the Sept 12 mapping was 1.3 upper, 1.4 lower); the
+  survivor on 1.4 shows the tank base, so a `.env` that calls 1.4 "upper" is
+  backwards. Asked directly (USB GetPortStatus to the hub chip over usbfs, services
+  stopped, 2026-12-24) each dead port answers POWER=1 CONNECTION=0, and a
+  PORT_RESET or power clear/set sent to the chip changes nothing; a fresh kernel
+  boot enumerates only the surviving camera at t+6 s, before any project code
+  runs. Both hubs are ganged-power, so no software can cut one port. The deciding
+  test is physical: swap the two camera leads at the hub daughterboard's white
+  connectors. Caution: an ffmpeg/v4l2-ctl 640x480 MJPEG stream on tower 2's camera
+  hung the USB stack and the hardware watchdog rebooted the Pi, twice. Do not
+  raw-stream the cameras there; fswebcam through the service is fine.
 - **The dry-run guard fails open, deliberately and everywhere.** A failed
   distance read, a stale verdict, a corrupt state file, an unparseable timestamp
   — all let the pump run. Withholding water indefinitely is a worse failure than
