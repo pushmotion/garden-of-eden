@@ -114,6 +114,26 @@
       background:var(--surface); color:var(--ink); }
     input:focus,select:focus{ outline:none; border-color:var(--green-2); box-shadow:0 0 0 3px rgba(63,155,110,.15); }
     .muted { color:var(--faint); font-size:.76rem; }
+    /* Needs-you list: one line per thing the grower should act on now. */
+    .needs { display:flex; flex-direction:column; gap:8px; }
+    .need { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:12px;
+      background:var(--surface-2); border:1px solid var(--line); font-size:.88rem; }
+    .need .sev { width:9px; height:9px; border-radius:50%; flex:none; }
+    .need.bad { border-color:var(--red); } .need.bad .sev { background:var(--red); }
+    .need.warn .sev { background:var(--amber); } .need.ok { color:var(--muted); } .need.ok .sev { background:var(--green-2); }
+    .need .when { margin-left:auto; color:var(--faint); font-size:.72rem; white-space:nowrap; }
+    .need button { border:0; background:rgba(0,0,0,.06); color:var(--green-ink); border-radius:999px;
+      padding:3px 10px; font-size:.72rem; cursor:pointer; }
+    html[data-theme="dark"] .need button { background:rgba(255,255,255,.08); }
+    /* Water history chart: inline SVG so the page stays self-contained. */
+    .chart { width:100%; height:170px; display:block; }
+    .chart .line { fill:none; stroke:var(--green-2); stroke-width:2; }
+    .chart .fill { fill:var(--green-2); opacity:.12; }
+    .chart .thr { stroke:var(--amber); stroke-dasharray:4 4; stroke-width:1; }
+    .chart .cut { stroke:var(--red); stroke-dasharray:4 4; stroke-width:1; }
+    .chart .grid { stroke:var(--line); stroke-width:1; }
+    .chart .lbl { fill:var(--faint); font-size:10px; }
+    .chart .topup { fill:var(--green); }
 
     /* Toggle switch */
     .switch { position:relative; display:inline-flex; align-items:center; gap:9px; cursor:pointer; font-size:.82rem; color:var(--muted); }
@@ -285,6 +305,11 @@
       </div>
     </div>
 
+    <div class="card" id="needs-card">
+      <h2>Needs you <span class="muted" id="needs-count" style="margin-left:auto;text-transform:none;letter-spacing:0"></span></h2>
+      <div class="needs" id="needs"><div class="need ok"><span class="sev"></span>checking…</div></div>
+    </div>
+
     <div class="card">
       <h2>Sensors <button class="ghost" onclick="refresh()">Refresh</button></h2>
       <div class="tiles">
@@ -300,6 +325,18 @@
         <div class="tile sm"><div class="top">Shunt</div><div class="val"><span id="p-shunt">—</span><small>mV</small></div></div>
       </div>
       <div class="muted" id="updated" style="margin-top:12px">—</div>
+    </div>
+
+    <div class="card">
+      <h2>Water history
+        <span class="seg" style="margin-left:auto">
+          <button id="wh-1" onclick="loadWaterHistory(1)">24h</button>
+          <button id="wh-7" class="active" onclick="loadWaterHistory(7)">7d</button>
+          <button id="wh-30" onclick="loadWaterHistory(30)">30d</button>
+        </span>
+      </h2>
+      <svg class="chart" id="wh-chart" viewBox="0 0 600 170" preserveAspectRatio="none" aria-label="water level history"></svg>
+      <div class="muted" id="wh-note" style="margin-top:8px">—</div>
     </div>
 
     <div class="card">
@@ -590,7 +627,7 @@
       document.querySelectorAll(".unit-vol").forEach(e => { e.textContent = units === "f" ? "gal" : "L"; });
       renderWaterLow();
     }
-    function setUnits(u) { units = u; unitsChosen = true; localStorage.setItem("units", u); applyUnitLabels(); refresh(); }
+    function setUnits(u) { units = u; unitsChosen = true; localStorage.setItem("units", u); applyUnitLabels(); refresh(); loadWaterHistory(); }
     function setActive(device, isOn) {
       $(device + "-on").classList.toggle("active", isOn);
       const off = $(device + "-off"); off.classList.toggle("active", !isOn); off.classList.toggle("danger", !isOn);
@@ -625,6 +662,7 @@
         // (fresh=false). +null is 0, which rendered as "0.0 cm" with an OK
         // badge: an overflowing tank reported healthy while the sensor was dead.
         const stale = cm == null || w.fresh === false;
+        needState.water = { stale, cm, gallons: w.gallons, checked_at: w.checked_at };
         $("s-water").textContent = stale ? "—" : fmtDist(cm);
         $("s-water-gal").textContent = (w.gallons != null) ? fmtVol(w.gallons) : "—";
         // The API derives the fill percentage from the tower's own calibration,
@@ -642,6 +680,7 @@
           badge.textContent = "OK"; badge.style.cssText = "";
         } else { badge.textContent = ""; }
       } catch { $("s-water").textContent = "n/a"; $("s-water-gal").textContent = "n/a"; $("s-water-status").textContent = ""; }
+      renderNeeds();
       try {
         const p = await get("/pump/stats");
         if (p.BusVoltage != null) {
@@ -653,6 +692,104 @@
         else { $("p-volt").textContent = $("p-curr").textContent = $("p-pow").textContent = $("p-shunt").textContent = "—"; }
       } catch { /* optional */ }
       $("updated").textContent = "updated " + new Date().toLocaleTimeString();
+    }
+
+    // ---- Needs you ----
+    // Composed from what the page already fetches: the water verdict, the grow
+    // reminders and the service's camera health. Nothing here reads hardware.
+    const needState = { water: null, due: [], cams: null, pumpCutoffCm: null };
+    function ago(iso) {
+      if (!iso) return "";
+      const m = Math.round((Date.now() - new Date(iso)) / 60000);
+      if (!isFinite(m) || m < 0) return "";
+      if (m < 60) return m + " min ago";
+      if (m < 48 * 60) return Math.round(m / 60) + " h ago";
+      return Math.round(m / 1440) + " d ago";
+    }
+    function renderNeeds() {
+      const items = [];
+      const w = needState.water;
+      if (w) {
+        if (w.stale) items.push({ sev: "bad", text: "Water sensor has no fresh reading - the service may be down", when: ago(w.checked_at) });
+        else if (needState.pumpCutoffCm != null && w.cm > needState.pumpCutoffCm) items.push({ sev: "bad", text: "Watering is blocked: tank is below the pump cutoff. Top it up now.", when: fmtVol(w.gallons) + " " + (units === "f" ? "gal" : "L") + " left" });
+        else if (waterLowCm != null && w.cm > waterLowCm) items.push({ sev: "warn", text: "Top up the tank - water is below the low mark", when: fmtVol(w.gallons) + " " + (units === "f" ? "gal" : "L") + " left" });
+      }
+      (needState.due || []).forEach(key => items.push({ sev: "warn", text: reminderLabel(key), key }));
+      const cams = needState.cams || {};
+      for (const cam of ["upper", "lower"]) {
+        const c = cams[cam];
+        if (c && c.connected === false) items.push({ sev: "warn", text: cam[0].toUpperCase() + cam.slice(1) + " camera is not connected", when: ago(c.checked_at) });
+      }
+      const box = $("needs"); box.innerHTML = "";
+      $("needs-count").textContent = items.length ? items.length + " item" + (items.length > 1 ? "s" : "") : "";
+      if (!items.length) {
+        const d = document.createElement("div"); d.className = "need ok";
+        d.innerHTML = "<span class='sev'></span>Nothing needs you right now";
+        box.appendChild(d); return;
+      }
+      items.forEach(it => {
+        const d = document.createElement("div"); d.className = "need " + it.sev;
+        const dot = document.createElement("span"); dot.className = "sev";
+        const t = document.createElement("span"); t.textContent = it.text;
+        d.append(dot, t);
+        if (it.key) { const b = document.createElement("button"); b.textContent = "done"; b.onclick = () => post("/grow/acknowledge", { key: it.key }).then(loadGrow); d.appendChild(b); }
+        if (it.when) { const wn = document.createElement("span"); wn.className = "when"; wn.textContent = it.when; d.appendChild(wn); }
+        box.appendChild(d);
+      });
+    }
+    async function loadCamHealth() {
+      try { needState.cams = await get("/camera/health"); } catch { needState.cams = null; }
+      renderNeeds();
+    }
+
+    // ---- Water history ----
+    // Percent per point and the two threshold lines come from the API, which
+    // derives them from the tower's own calibration; the page holds no geometry.
+    let whDays = 7;
+    function fmtWhen(iso, days) {
+      const d = new Date(iso);
+      return days <= 1 ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                       : d.toLocaleDateString([], { month: "short", day: "numeric" });
+    }
+    async function loadWaterHistory(days) {
+      whDays = days || whDays;
+      for (const d of [1, 7, 30]) $("wh-" + d).classList.toggle("active", d === whDays);
+      const svg = $("wh-chart"), note = $("wh-note");
+      let h;
+      try { h = await get("/distance/history?days=" + whDays); } catch { note.textContent = "history unavailable"; svg.innerHTML = ""; return; }
+      const pts = (h.points || []).filter(p => p.percent != null);
+      if (pts.length < 2) { svg.innerHTML = ""; note.textContent = "No water history logged yet for this range."; return; }
+      const W = 600, H = 170, L = 34, R = 8, T = 10, B = 22;
+      const t0 = new Date(pts[0].t).getTime(), t1 = new Date(pts[pts.length - 1].t).getTime();
+      const x = t => L + (W - L - R) * ((t - t0) / Math.max(1, t1 - t0));
+      const y = pct => T + (H - T - B) * (1 - Math.max(0, Math.min(100, pct)) / 100);
+      const ns = "http://www.w3.org/2000/svg";
+      const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+      svg.innerHTML = "";
+      [0, 25, 50, 75, 100].forEach(p => {
+        svg.appendChild(el("line", { class: "grid", x1: L, x2: W - R, y1: y(p), y2: y(p) }));
+        svg.appendChild(el("text", { class: "lbl", x: L - 4, y: y(p) + 3, "text-anchor": "end" }, p + "%"));
+      });
+      const path = pts.map((p, i) => (i ? "L" : "M") + x(new Date(p.t).getTime()).toFixed(1) + " " + y(p.percent).toFixed(1)).join(" ");
+      svg.appendChild(el("path", { class: "fill", d: path + " L" + x(t1).toFixed(1) + " " + y(0) + " L" + x(t0).toFixed(1) + " " + y(0) + " Z" }));
+      svg.appendChild(el("path", { class: "line", d: path }));
+      if (h.low_percent != null) svg.appendChild(el("line", { class: "thr", x1: L, x2: W - R, y1: y(h.low_percent), y2: y(h.low_percent) }));
+      if (h.cutoff_percent != null) svg.appendChild(el("line", { class: "cut", x1: L, x2: W - R, y1: y(h.cutoff_percent), y2: y(h.cutoff_percent) }));
+      (h.topups || []).forEach(t => {
+        const tt = new Date(t).getTime(); if (tt < t0 || tt > t1) return;
+        svg.appendChild(el("circle", { class: "topup", cx: x(tt), cy: T + 4, r: 3 }));
+      });
+      const ticks = 4;
+      for (let i = 0; i <= ticks; i++) {
+        const tt = t0 + (t1 - t0) * i / ticks;
+        svg.appendChild(el("text", { class: "lbl", x: x(tt), y: H - 6, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" }, fmtWhen(tt, whDays)));
+      }
+      const last = pts[pts.length - 1];
+      const parts = [Math.round(last.percent) + "% now"];
+      if (h.topups && h.topups.length) parts.push(h.topups.length + " top-up" + (h.topups.length > 1 ? "s" : ""));
+      if (h.drop_cm_per_day != null) parts.push("drops about " + fmtDist(h.drop_cm_per_day) + " " + distLabel() + " a day");
+      parts.push(h.samples + " samples");
+      note.textContent = parts.join(" · ") + (h.low_percent != null ? " · amber line = low mark" : "") + (h.cutoff_percent != null ? ", red = pump cutoff" : "");
     }
 
     async function loadSystem() {
@@ -669,6 +806,7 @@
         $("d-version").textContent = "v" + s.version;
         $("d-id").textContent = s.identifier || "—";
         waterLowCm = (s.water_low_cm != null && s.water_low_cm !== 0) ? s.water_low_cm : null;
+        needState.pumpCutoffCm = s.pump_cutoff_cm != null ? s.pump_cutoff_cm : null;
         renderWaterLow();
         if (s.pump_max_run_seconds != null) {
           pumpMaxSeconds = s.pump_max_run_seconds;
@@ -780,6 +918,8 @@
         nutrientPlan = g.nutrient_plan || null;
         renderFood(nutrientPlan);
         renderAlerts(g.due || []);
+        needState.due = g.due || [];
+        renderNeeds();
         $("grow-stage").value = g.stage;
         if (g.started) { const d = Math.floor((Date.now() - new Date(g.started)) / 86400000); $("grow-days").textContent = `day ${d}`; }
         const box = $("grow-reminders");
@@ -1249,6 +1389,7 @@
     $("set-caminterval").value = camInterval;
     $("set-units").value = units; applyUnitLabels();
     loadSystem(); refresh(); loadGrow(); loadSchedule(); loadPods(); loadCams(); loadTimelapses(); syncToggles(); ping();
+    loadCamHealth(); loadWaterHistory(7);
     loadNext(); loadOnce(); loadCronState(); loadClean();
     setInterval(refresh, 30000);
     setInterval(syncToggles, 10000);
@@ -1260,6 +1401,8 @@
     // the page finds out a run ended early because the tank dropped.
     setInterval(loadClean, 15000);
     setInterval(ping, 10000);
+    setInterval(loadCamHealth, 300000);
+    setInterval(() => loadWaterHistory(), 1800000);
   </script>
 </body>
 </html>

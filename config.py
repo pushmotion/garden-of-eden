@@ -376,6 +376,10 @@ GARDEN_API_KEY = os.getenv("GARDEN_API_KEY", "")
 # State persistence (actuator + grow-cycle state, for power-loss recovery)
 # ---------------------------------------------------------------------------
 STATE_FILE = os.path.expanduser(os.getenv("STATE_FILE", "~/.garden_state.json"))
+# The five-minute water log a cron job appends from the persisted reading
+# (``logged_at,airgap_cm,service_read_at,pump_duty``). Read-only for the API:
+# GET /distance/history charts it. Missing file = empty history, never an error.
+WATER_HISTORY_FILE = os.path.expanduser(os.getenv("WATER_HISTORY_FILE", "~/water-drift.csv"))
 SCHEDULE_FILE = os.path.expanduser(os.getenv("SCHEDULE_FILE", "~/.garden_schedule.json"))
 
 # Per-pod plant tracking (name + shape code). POD_COUNT pods (Gardyn Home = 30).

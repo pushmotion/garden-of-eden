@@ -1,0 +1,147 @@
+"""The water history behind the web UI's chart.
+
+Reads the tower's five-minute CSV, never the sensor. The tests pin the three
+things the chart relies on: the window and downsampling, top-up detection on
+the full-resolution rows, and that every point's percent is the same
+``tank_readings`` figure the live tile shows.
+"""
+
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+import config
+from app import create_app
+from app.lib import water_history
+from app.lib.water import tank_readings
+
+NOW = datetime(2026, 12, 24, 12, 0, 0)
+
+
+def _write_log(path, rows):
+    with open(path, "w", newline="") as fh:
+        fh.write("logged_at,airgap_cm,service_read_at,pump_duty\n")
+        for stamp, airgap in rows:
+            fh.write(f"{stamp.isoformat(timespec='seconds')},{airgap},,0\n")
+
+
+class WaterHistoryTestCase(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(self.path) and os.remove(self.path))
+
+    def test_window_keeps_only_recent_rows(self):
+        rows = [(NOW - timedelta(days=10), 8.0), (NOW - timedelta(days=2), 8.5), (NOW, 9.0)]
+        _write_log(self.path, rows)
+        got = water_history.read_rows(self.path, NOW - timedelta(days=7), NOW)
+        self.assertEqual([a for _, a in got], [8.5, 9.0])
+
+    def test_rows_without_a_reading_are_skipped_not_zero(self):
+        with open(self.path, "w", newline="") as fh:
+            fh.write("logged_at,airgap_cm,service_read_at,pump_duty\n")
+            fh.write(f"{(NOW - timedelta(hours=1)).isoformat()},,,0\n")
+            fh.write(f"{NOW.isoformat()},9.1,x,0\n")
+        got = water_history.read_rows(self.path, NOW - timedelta(days=1), NOW)
+        self.assertEqual([a for _, a in got], [9.1])
+
+    def test_missing_file_is_an_empty_series(self):
+        os.remove(self.path)
+        payload = water_history.history(self.path, 7, 5.0, 20.0, 5.0, now=NOW)
+        self.assertEqual(payload["points"], [])
+        self.assertEqual(payload["samples"], 0)
+        self.assertIsNone(payload["drop_cm_per_day"])
+
+    def test_downsample_keeps_the_last_sample(self):
+        rows = [(NOW - timedelta(minutes=5 * (99 - i)), float(i)) for i in range(100)]
+        picked = water_history.downsample(rows, 10)
+        self.assertEqual(len(picked), 10)
+        self.assertEqual(picked[-1], rows[-1])
+        self.assertEqual(picked[0], rows[0])
+
+    def test_topups_are_rises_found_before_downsampling(self):
+        # The line falls slowly, then jumps up 3 cm (a refill) between two
+        # rows that a coarse downsample would skip over.
+        rows = []
+        airgap = 9.0
+        for i in range(200):
+            if i == 150:
+                airgap -= 3.0
+            else:
+                airgap += 0.01
+            rows.append((NOW - timedelta(minutes=5 * (199 - i)), round(airgap, 3)))
+        _write_log(self.path, rows)
+        payload = water_history.history(self.path, 1, 5.0, 20.0, 5.0, now=NOW, max_points=20)
+        self.assertEqual(len(payload["points"]), 20)
+        self.assertEqual(payload["topups"], [rows[150][0].isoformat(timespec="seconds")])
+        # Consumption excludes the refill: about 0.01 cm per 5 min.
+        self.assertAlmostEqual(payload["drop_cm_per_day"], 0.01 * 288, delta=0.5)
+
+    def test_percent_matches_tank_readings(self):
+        _write_log(self.path, [(NOW, 12.5)])
+        payload = water_history.history(self.path, 1, 4.5, 23.0, 6.0, now=NOW)
+        expected = tank_readings(12.5, 4.5, 23.0, 6.0)
+        self.assertEqual(payload["points"][0]["percent"], expected["percent"])
+        self.assertEqual(payload["points"][0]["gallons"], expected["gallons"])
+
+
+class HistoryRouteTestCase(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(self.path) and os.remove(self.path))
+        _write_log(self.path, [(datetime.now() - timedelta(hours=1), 9.0), (datetime.now(), 9.2)])
+        patcher = patch.object(config, "WATER_HISTORY_FILE", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = create_app("default").test_client()
+
+    def test_history_has_the_keys_the_page_reads(self):
+        body = self.client.get("/distance/history?days=7").get_json()
+        for key in ("days", "samples", "points", "topups", "drop_cm_per_day", "low_percent"):
+            self.assertIn(key, body)
+        self.assertIn("cutoff_percent", body)
+        self.assertEqual(body["samples"], 2)
+        self.assertEqual(set(body["points"][0]), {"t", "airgap_cm", "percent", "gallons"})
+
+    def test_thresholds_are_percentages_from_the_tower_calibration(self):
+        body = self.client.get("/distance/history").get_json()
+        if config.WATER_LOW_CM is None:
+            self.assertIsNone(body["low_percent"])
+        else:
+            expected = tank_readings(
+                config.WATER_LOW_CM,
+                config.WATER_FULL_CM,
+                config.WATER_EMPTY_CM,
+                config.TANK_CAPACITY_GALLONS,
+            )["percent"]
+            self.assertEqual(body["low_percent"], expected)
+
+    def test_days_is_clamped_and_validated(self):
+        self.assertEqual(self.client.get("/distance/history?days=400").get_json()["days"], 90)
+        self.assertEqual(self.client.get("/distance/history?days=0").get_json()["days"], 1)
+        self.assertEqual(self.client.get("/distance/history?days=week").status_code, 400)
+
+
+class CameraHealthRouteTestCase(unittest.TestCase):
+    def test_health_reports_both_cameras_from_persisted_state(self):
+        fd, path = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        with open(path, "w") as fh:
+            fh.write(
+                '{"camera_upper_connected": true, "camera_lower_connected": false, '
+                '"camera_lower_error": "no image"}'
+            )
+        with patch.object(config, "STATE_FILE", path):
+            body = create_app("default").test_client().get("/camera/health").get_json()
+        self.assertTrue(body["upper"]["connected"])
+        self.assertFalse(body["lower"]["connected"])
+        self.assertEqual(body["lower"]["error"], "no image")
+        self.assertIsNone(body["upper"]["checked_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

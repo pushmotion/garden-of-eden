@@ -3,6 +3,7 @@ import logging
 from flask import Blueprint, jsonify, send_file
 
 import config
+from app.lib import state as state_lib
 
 from . import camera
 
@@ -20,6 +21,28 @@ def _serve(capture_fn, path):
         logger.error("Camera capture failed: %s", exc)
         return jsonify(error=f"camera capture failed: {exc}"), 503
     return send_file(path, mimetype="image/jpeg")
+
+
+@camera_blueprint.route("/health", methods=["GET"])
+def health():
+    """Whether each camera's last scheduled capture worked.
+
+    Read from the state the MQTT service persists after every capture, the
+    same verdict it publishes to Home Assistant's Camera Connected sensors.
+    Taking a capture here would contend with the service for the USB node.
+    ``connected`` is None until the service has captured once since boot.
+    """
+    state = state_lib.load_state()
+    return jsonify(
+        {
+            cam: {
+                "connected": state.get(f"camera_{cam}_connected"),
+                "checked_at": state.get(f"camera_{cam}_checked_at"),
+                "error": state.get(f"camera_{cam}_error"),
+            }
+            for cam in ("upper", "lower")
+        }
+    )
 
 
 @camera_blueprint.route("/upper", methods=["GET"])

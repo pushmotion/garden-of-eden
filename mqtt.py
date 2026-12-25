@@ -2355,6 +2355,26 @@ def full_light_for_capture():
         light.set_brightness(level)
 
 
+def _persist_camera_health(cam, connected, error):
+    """Record a capture verdict so ``GET /camera/health`` can report it.
+
+    Best effort: the state file is for the page's "needs you" list, and a
+    problem writing it must not turn a good capture into a failed one.
+    """
+    try:
+        state_lib.save_state(
+            **{
+                f"camera_{cam}_connected": connected,
+                f"camera_{cam}_checked_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+                f"camera_{cam}_error": error,
+            }
+        )
+    except Exception:  # noqa: BLE001 - never let bookkeeping fail a capture
+        logger.warning("Could not persist %s camera health", cam, exc_info=True)
+
+
 def capture_and_publish_images(client):
     """Capture one frame from each camera, archive it, and publish the JPEGs.
 
@@ -2386,6 +2406,7 @@ def capture_and_publish_images(client):
                 # An empty retained payload deletes the retained message.
                 client.publish(topic, payload=b"", qos=0, retain=True)
                 client.publish(camera_availability_topic(cam), "offline", retain=True)
+                _persist_camera_health(cam, False, str(exc))
                 continue
             logger.info(f"Captured image from {cam} camera ({device})")
             # Archive timestamped frames for timelapse assembly.
@@ -2393,6 +2414,7 @@ def capture_and_publish_images(client):
             with open(path, "rb") as f:
                 client.publish(topic, payload=f.read(), qos=0, retain=True)
             client.publish(camera_availability_topic(cam), "online", retain=True)
+            _persist_camera_health(cam, True, None)
             logger.info("Published image to /image/%s_camera", cam)
     if failures:
         raise camera_mod.CameraError("; ".join(failures))
