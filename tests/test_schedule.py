@@ -475,3 +475,56 @@ class OneTimePumpRunTestCase(unittest.TestCase):
         }
         self.assertEqual(sched.default_pump_duration(schedule), 3)
         self.assertEqual(sched.default_pump_duration({"pump": {"enabled": False}}), 3)
+
+
+class TodayPlanTestCase(unittest.TestCase):
+    """The Today strip reads this; it must match what the cron will do."""
+
+    WED = datetime.datetime(2026, 12, 23, 9, 30)  # a Wednesday
+
+    def _schedule(self, **over):
+        sch = {
+            "lights": {
+                "enabled": True,
+                "days": {"wed": [{"onTime": "05:00", "offTime": "21:00", "brightness": 65}]},
+            },
+            "pump": {
+                "enabled": True,
+                "days": {
+                    "wed": [{"time": "12:00", "duration": 4}, {"time": "06:00", "duration": 10}]
+                },
+            },
+            "vacation": {"enabled": False, "until": None},
+        }
+        sch.update(over)
+        return sch
+
+    def test_today_lists_the_weekday_windows_sorted_and_capped(self):
+        plan = sched.today_plan(self._schedule(), now=self.WED)
+        self.assertEqual(plan["date"], "2026-12-23")
+        self.assertEqual(plan["lights"], [{"on": "05:00", "off": "21:00", "brightness": 65}])
+        self.assertEqual([r["at"][11:16] for r in plan["pump"]], ["06:00", "12:00"])
+        # A 10-minute entry runs for the cap, and the strip must say so.
+        self.assertEqual(plan["pump"][0]["seconds"], config.MAX_PUMP_RUN_SECONDS)
+        self.assertEqual(plan["pump"][1]["seconds"], 240)
+        self.assertTrue(plan["lights_enabled"] and plan["pump_enabled"])
+
+    def test_another_weekday_is_empty_not_borrowed(self):
+        plan = sched.today_plan(self._schedule(), now=self.WED + datetime.timedelta(days=1))
+        self.assertEqual(plan["lights"], [])
+        self.assertEqual(plan["pump"], [])
+
+    def test_vacation_shows_the_vacation_profile(self):
+        sch = self._schedule(vacation={"enabled": True, "until": None})
+        plan = sched.today_plan(sch, now=self.WED)
+        self.assertTrue(plan["vacation"])
+        self.assertEqual(plan["lights"][0]["on"], sched.VACATION_PROFILE["lights"][0]["onTime"])
+        self.assertEqual(plan["pump"][0]["at"][11:16], sched.VACATION_PROFILE["pump"][0]["time"])
+
+    def test_a_disabled_section_is_flagged_and_empty(self):
+        sch = self._schedule()
+        sch["pump"]["enabled"] = False
+        plan = sched.today_plan(sch, now=self.WED)
+        self.assertFalse(plan["pump_enabled"])
+        self.assertEqual(plan["pump"], [])
+        self.assertTrue(plan["lights_enabled"])

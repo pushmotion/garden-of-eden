@@ -58,6 +58,21 @@ def get_schedule_state():
     )
 
 
+@schedule_blueprint.route("/today", methods=["GET"])
+def get_schedule_today():
+    """Today's plan for the strip: light windows, pump runs, one-off runs."""
+    schedule = sched.load_schedule()
+    now = datetime.datetime.now()
+    plan = sched.today_plan(schedule, now)
+    plan["now"] = now.astimezone().isoformat()
+    plan["once"] = [
+        {"at": _iso(run["at"]), "seconds": run["seconds"]}
+        for run in sched.one_time_pump_runs(now)
+        if run["at"].date() == now.date()
+    ]
+    return jsonify(plan)
+
+
 @schedule_blueprint.route("/next", methods=["GET"])
 def get_schedule_next():
     """The next light transition and the next pump run."""

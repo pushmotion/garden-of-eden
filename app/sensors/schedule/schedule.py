@@ -374,6 +374,51 @@ def expected_pump_run(schedule, now=None):
     return None
 
 
+def today_plan(schedule, now=None):
+    """Today's planned light windows and pump runs, for the page's Today strip.
+
+    The same day map ``expected_light_state`` and ``expected_pump_run`` read,
+    so Vacation mode and a switched-off section show on the strip exactly as
+    they act. Light windows keep their ``onTime``/``offTime`` strings; one
+    whose off time is not after its on time runs past midnight, and the strip
+    draws it to the end of the day. Pump runs are ``at`` (ISO, local) and
+    ``seconds`` after the safety cap, so a 10-minute entry draws as the 5
+    minutes it will actually get.
+    """
+    now = now or datetime.datetime.now()
+    schedule = normalize_schedule(schedule)
+    day = DAYS[now.date().weekday()]
+    lights = []
+    light_days = _effective_days(schedule, "lights", now)
+    for window in light_days.get(day, []) if light_days is not None else []:
+        try:
+            _hh_mm(window.get("onTime"))
+            _hh_mm(window.get("offTime"))
+            brightness = _brightness(window)
+        except (ValueError, AttributeError, TypeError):
+            continue
+        lights.append({"on": window["onTime"], "off": window["offTime"], "brightness": brightness})
+    pump = []
+    days = _effective_days(schedule, "pump", now)
+    for run in days.get(day, []) if days is not None else []:
+        try:
+            run_m, run_h = _hh_mm(run.get("time", "12:00"))
+            seconds = _pump_seconds(run.get("duration", 5))
+        except (ValueError, AttributeError, TypeError):
+            continue
+        start = datetime.datetime.combine(now.date(), datetime.time(run_h, run_m))
+        pump.append({"at": start.isoformat(timespec="seconds"), "seconds": seconds})
+    pump.sort(key=lambda r: r["at"])
+    return {
+        "date": now.date().isoformat(),
+        "vacation": is_vacation_active(schedule, today=now.date()),
+        "lights_enabled": light_days is not None,
+        "pump_enabled": days is not None,
+        "lights": lights,
+        "pump": pump,
+    }
+
+
 def next_light_change(schedule, now=None, lookahead_days=8):
     """The next light transition after ``now`` as ``(when, on, brightness)``.
 
