@@ -663,6 +663,7 @@
         // badge: an overflowing tank reported healthy while the sensor was dead.
         const stale = cm == null || w.fresh === false;
         needState.water = { stale, cm, gallons: w.gallons, checked_at: w.checked_at };
+        needState.unreachable = false;
         $("s-water").textContent = stale ? "—" : fmtDist(cm);
         $("s-water-gal").textContent = (w.gallons != null) ? fmtVol(w.gallons) : "—";
         // The API derives the fill percentage from the tower's own calibration,
@@ -679,7 +680,7 @@
         } else if (waterLowCm != null) {
           badge.textContent = "OK"; badge.style.cssText = "";
         } else { badge.textContent = ""; }
-      } catch { $("s-water").textContent = "n/a"; $("s-water-gal").textContent = "n/a"; $("s-water-status").textContent = ""; }
+      } catch { $("s-water").textContent = "n/a"; $("s-water-gal").textContent = "n/a"; $("s-water-status").textContent = ""; needState.unreachable = true; needState.water = null; }
       renderNeeds();
       try {
         const p = await get("/pump/stats");
@@ -697,7 +698,7 @@
     // ---- Needs you ----
     // Composed from what the page already fetches: the water verdict, the grow
     // reminders and the service's camera health. Nothing here reads hardware.
-    const needState = { water: null, due: [], cams: null, pumpCutoffCm: null };
+    const needState = { water: null, due: [], cams: null, pumpCutoffCm: null, unreachable: false };
     function ago(iso) {
       if (!iso) return "";
       const m = Math.round((Date.now() - new Date(iso)) / 60000);
@@ -709,6 +710,7 @@
     function renderNeeds() {
       const items = [];
       const w = needState.water;
+      if (needState.unreachable) items.push({ sev: "bad", text: "Can't reach the tower - its API is not answering" });
       if (w) {
         if (w.stale) items.push({ sev: "bad", text: "Water sensor has no fresh reading - the service may be down", when: ago(w.checked_at) });
         else if (needState.pumpCutoffCm != null && w.cm > needState.pumpCutoffCm) items.push({ sev: "bad", text: "Watering is blocked: tank is below the pump cutoff. Top it up now.", when: fmtVol(w.gallons) + " " + (units === "f" ? "gal" : "L") + " left" });

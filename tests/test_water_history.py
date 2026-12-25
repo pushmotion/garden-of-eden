@@ -71,23 +71,43 @@ class WaterHistoryTestCase(unittest.TestCase):
         self.assertEqual(picked[-1], rows[-1])
         self.assertEqual(picked[0], rows[0])
 
-    def test_topups_are_rises_found_before_downsampling(self):
-        # The line falls slowly, then jumps up 3 cm (a refill) between two
-        # rows that a coarse downsample would skip over.
+    def test_a_refill_is_one_topup_and_is_excluded_from_the_drop(self):
+        # The line falls slowly, then rises 4 cm over half an hour (a jug
+        # refill) and stays there. One event, stamped near the refill; the
+        # daily drop is the consumption rate, not the refill.
         rows = []
         airgap = 9.0
-        for i in range(200):
-            if i == 150:
-                airgap -= 3.0
+        for i in range(400):
+            if 200 <= i < 206:
+                airgap -= 4.0 / 6
             else:
                 airgap += 0.01
-            rows.append((NOW - timedelta(minutes=5 * (199 - i)), round(airgap, 3)))
+            rows.append((NOW - timedelta(minutes=5 * (399 - i)), round(airgap, 3)))
         _write_log(self.path, rows)
-        payload = water_history.history(self.path, 1, 5.0, 20.0, 5.0, now=NOW, max_points=20)
-        self.assertEqual(len(payload["points"]), 20)
-        self.assertEqual(payload["topups"], [rows[150][0].isoformat(timespec="seconds")])
-        # Consumption excludes the refill: about 0.01 cm per 5 min.
-        self.assertAlmostEqual(payload["drop_cm_per_day"], 0.01 * 288, delta=0.5)
+        payload = water_history.history(self.path, 2, 5.0, 20.0, 5.0, now=NOW, max_points=50)
+        self.assertEqual(len(payload["points"]), 50)
+        self.assertEqual(len(payload["topups"]), 1)
+        stamped = datetime.fromisoformat(payload["topups"][0])
+        self.assertLessEqual(abs((stamped - rows[203][0]).total_seconds()), 45 * 60)
+        self.assertAlmostEqual(payload["drop_cm_per_day"], 0.01 * 288, delta=0.6)
+
+    def test_a_pump_run_is_not_a_topup(self):
+        # Every scheduled run drops the tank a few centimetres for two samples
+        # while the water is up in the tower, then it comes back. The first
+        # version counted each return as a refill and summed the spikes into
+        # a daily drop larger than the tank.
+        rows = []
+        for i in range(600):
+            airgap = 8.0 + 0.004 * i
+            if i % 72 in (36, 37):  # a run every six hours, two samples wide
+                airgap += 3.0
+            rows.append((NOW - timedelta(minutes=5 * (599 - i)), round(airgap, 3)))
+        _write_log(self.path, rows)
+        payload = water_history.history(self.path, 3, 5.0, 20.0, 5.0, now=NOW)
+        self.assertEqual(payload["topups"], [])
+        self.assertAlmostEqual(payload["drop_cm_per_day"], 0.004 * 288, delta=0.3)
+        # The chart draws the settled line, so no point carries the spike.
+        self.assertLess(max(p["airgap_cm"] for p in payload["points"]), 11.0)
 
     def test_percent_matches_tank_readings(self):
         _write_log(self.path, [(NOW, 12.5)])
