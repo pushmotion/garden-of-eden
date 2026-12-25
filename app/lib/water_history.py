@@ -39,15 +39,20 @@ def read_rows(path, since, now=None):
     rows = []
     try:
         with open(path, newline="") as fh:
-            reader = csv.DictReader(fh)
-            for row in reader:
-                stamp = _parse_stamp(row.get("logged_at"))
+            for row in csv.reader(fh):
+                # The logging job only writes the header when it creates the
+                # file, so a log that predates the header line (every tower
+                # in the fleet) has none: a row whose first cell is not a
+                # timestamp is the header, or junk, and is skipped either way.
+                if len(row) < 2:
+                    continue
+                stamp = _parse_stamp(row[0])
                 if stamp is None or stamp < since:
                     continue
                 if now is not None and stamp > now:
                     continue
                 try:
-                    airgap = float(row.get("airgap_cm") or "")
+                    airgap = float(row[1])
                 except ValueError:
                     continue
                 rows.append((stamp, airgap))

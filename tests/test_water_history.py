@@ -47,6 +47,16 @@ class WaterHistoryTestCase(unittest.TestCase):
         got = water_history.read_rows(self.path, NOW - timedelta(days=1), NOW)
         self.assertEqual([a for _, a in got], [9.1])
 
+    def test_a_log_without_a_header_row_still_reads(self):
+        # Every tower's log predates the header line: the job writes it only
+        # when it creates the file. A DictReader took the first sample as the
+        # header and read nothing, which is how the chart first shipped empty.
+        with open(self.path, "w", newline="") as fh:
+            fh.write(f"{(NOW - timedelta(hours=1)).isoformat()},8.0,,0\n")
+            fh.write(f"{NOW.isoformat()},8.2,,0\n")
+        got = water_history.read_rows(self.path, NOW - timedelta(days=1), NOW)
+        self.assertEqual([a for _, a in got], [8.0, 8.2])
+
     def test_missing_file_is_an_empty_series(self):
         os.remove(self.path)
         payload = water_history.history(self.path, 7, 5.0, 20.0, 5.0, now=NOW)
